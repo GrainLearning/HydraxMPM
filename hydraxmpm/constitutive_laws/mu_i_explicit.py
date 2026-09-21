@@ -5,7 +5,9 @@
 
 # -*- coding: utf-8 -*-
 
-"""Implementation of the regularized µ(I) rheology for dense granular flows."""
+"""Implementation of µ(I) rheology with selectable static regularization."""
+
+from __future__ import annotations
 
 import equinox as eqx
 import jax
@@ -15,7 +17,51 @@ from .constitutive_law import ConstitutiveLawState, ConstitutiveLaw
 from ..material_points.material_points import MaterialPointState
 
 from jaxtyping import Float, Array
-from typing import Tuple, Optional, Any
+from typing import Tuple, Optional, Literal
+
+StaticRegularizationType = Literal["exp", "sr"]
+
+
+def _static_regularization_exp(shear_rate, regularization_rate):
+    """Return ``(1-exp(-gamma/rate))/gamma`` and its zero-rate limit.
+
+    The shear-rate invariant is nonnegative. The condition below evaluates the
+    regular expression for positive rates and supplies its analytical
+    ``1 / regularization_rate`` limit exactly at zero; it is not a sign test for
+    a signed shear component.
+    """
+    shear_rate_safe = jnp.maximum(shear_rate, jnp.finfo(shear_rate.dtype).tiny)
+    return jnp.where(
+        shear_rate > 0.0,
+        -jnp.expm1(-shear_rate / regularization_rate) / shear_rate_safe,
+        1.0 / regularization_rate,
+    )
+
+
+def _static_regularization_sr(shear_rate, alpha):
+    """Return ``1 / sqrt(shear_rate**2 + alpha**2)``."""
+    return 1.0 / jnp.sqrt(shear_rate**2 + alpha**2)
+
+
+def _static_regularization_ratio(
+    shear_rate,
+    regularization_type: StaticRegularizationType,
+    alpha,
+    regularization_rate,
+):
+    """Dispatch static-viscosity regularization used in eta_static."""
+    if regularization_type == "exp":
+        return _static_regularization_exp(shear_rate, regularization_rate)
+    if regularization_type == "sr":
+        return _static_regularization_sr(shear_rate, alpha)
+    raise ValueError("static_regularization must be one of {'exp', 'sr'}")
+
+
+def _apply_viscosity_cfl(viscosity, density, dt, cell_size, viscosity_cfl):
+    """Cap viscosity at the explicit diffusion limit for the current discretization."""
+    dt_safe = jnp.maximum(dt, jnp.finfo(jnp.asarray(dt).dtype).tiny)
+    viscosity_limit = viscosity_cfl * density * cell_size**2 / dt_safe
+    return jnp.minimum(viscosity, viscosity_limit)
 
 
 class MuIExplicitState(ConstitutiveLawState):
@@ -29,18 +75,23 @@ class MuIExplicitState(ConstitutiveLawState):
 
 class MuIExplicit(ConstitutiveLaw):
     """
-    Incompressible µ(I) Rheology for dense granular flows.
+    Weakly-compressible µ(I) Rheology for dense granular flows.
 
     Based on:
     Jop et al. (2006) "A constitutive law for dense granular flows."
 
-    With regularization from:
-    Franci and Cremonesi (2019) "3D regularized μ(I)-rheology..."
-
     Features:
-    - Linear Equation of State (Bulk Modulus).
-    - Regularized viscosity to handle the static limit.
+    - Hencky-log Equation of State (Bulk Modulus), Kirchhoff-stress output.
+    - Selectable exponential or square-root regularization of the static term.
     - Tension cutoff (cohesionless).
+    - Explicit viscosity-CFL cap, matching the incompressible MuI_IC variant.
+
+    ``static_regularization='exp'`` applies the exponential form
+    ``(1 - exp(-shear_rate / regularization_rate)) / shear_rate``, following
+    Franci and Cremonesi (2019), "3D regularized μ(I)-rheology...". The
+    ``'sr'`` option applies the square-root form
+    ``1 / sqrt(shear_rate**2 + alpha**2)`` and reproduces this class's
+    previous (pre-port) behavior exactly.
     """
 
     # Material Constants
@@ -53,7 +104,12 @@ class MuIExplicit(ConstitutiveLaw):
 
     # Regularization parameters
     alpha: float | Float[Array, ""]
-    alpha_sq: float | Float[Array, ""]
+    regularization_rate: float | Float[Array, ""]
+    static_regularization: StaticRegularizationType = eqx.field(static=True)
+
+    # Viscosity-CFL parameters
+    cell_size: float | Float[Array, ""]
+    viscosity_cfl: float | Float[Array, ""]
 
     # Stability parameters
     p_min_calc: float | Float[Array, ""] = 0.0
@@ -67,10 +123,14 @@ class MuIExplicit(ConstitutiveLaw):
         mu_d: float | Float[Array, ""],
         I_0: float | Float[Array, ""],
         d_p: float | Float[Array, ""],
+        cell_size: float | Float[Array, ""] = 1.0,
         K: float | Float[Array, ""] = 1.0e6,
         rho_p: float | Float[Array, ""] = 2650.0,
-        alpha: float | Float[Array, ""] = 1e-6,
+        alpha: float | Float[Array, ""] = 74.0,
+        regularization_rate: float | Float[Array, ""] = 28.0,
+        static_regularization: StaticRegularizationType = "sr",
         p_min_calc: float | Float[Array, ""] = 0.0,
+        viscosity_cfl: float | Float[Array, ""] = 0.125,
         debug_convergence: bool = True,
     ):
         """
@@ -81,10 +141,17 @@ class MuIExplicit(ConstitutiveLaw):
             mu_d: Dynamic friction coefficient.
             I_0: Reference Inertial number (material constant).
             d_p: Particle diameter (needed for Inertial number calculation).
+            cell_size: Grid spacing, used by the viscosity-CFL cap.
             K: Bulk Modulus for pressure calculation.
             rho_p: Density of the grains (not the bulk).
-            alpha: Regularization parameter for low shear rates.
+            alpha: Parameter for the square-root (``'sr'``) regularization.
+            regularization_rate: Rate for the exponential (``'exp'``)
+                regularization.
+            static_regularization: Static-term regularization model: ``'exp'``
+                for the exponential form or ``'sr'`` for the square-root form
+                (the original, pre-port behavior).
             p_min_calc: Minimum pressure used in denominator calculations for stability.
+            viscosity_cfl: Explicit viscosity-CFL cap coefficient.
         """
         self.mu_s = mu_s
         self.mu_d = mu_d
@@ -92,9 +159,18 @@ class MuIExplicit(ConstitutiveLaw):
         self.d_p = d_p
         self.K = K
         self.rho_p = rho_p
+        self.cell_size = cell_size
+        self.viscosity_cfl = viscosity_cfl
 
+        if alpha <= 0.0:
+            raise ValueError("alpha must be positive")
+        if regularization_rate <= 0.0:
+            raise ValueError("regularization_rate must be positive")
+        if static_regularization not in ("exp", "sr"):
+            raise ValueError("static_regularization must be one of {'exp', 'sr'}")
         self.alpha = alpha
-        self.alpha_sq = alpha * alpha
+        self.regularization_rate = regularization_rate
+        self.static_regularization = static_regularization
 
         self.p_min_calc = p_min_calc
 
@@ -150,7 +226,13 @@ class MuIExplicit(ConstitutiveLaw):
 
             p_safe = jnp.maximum(p, self.p_min_calc)
 
-            eta_s = (self.mu_s * p_safe) / jnp.sqrt(dot_gamma**2 + self.alpha**2)
+            ratio = _static_regularization_ratio(
+                dot_gamma,
+                self.static_regularization,
+                self.alpha,
+                self.regularization_rate,
+            )
+            eta_s = self.mu_s * p_safe * ratio
 
             delta_mu = self.mu_d - self.mu_s
 
@@ -161,7 +243,9 @@ class MuIExplicit(ConstitutiveLaw):
                 pconf + self.d_p * dot_gamma + 1e-12
             )
 
-            eta_total = eta_s + eta_d
+            eta_total = _apply_viscosity_cfl(
+                eta_s + eta_d, rho, dt, self.cell_size, self.viscosity_cfl
+            )
 
             stress = p_safe * jnp.eye(3) + 2.0 * eta_total * deps_dev
             # convert to Kirchhoff stress

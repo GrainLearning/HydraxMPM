@@ -5,9 +5,11 @@
 
 # -*- coding: utf-8 -*-
 
-"""Implementation of the regularized µ(I) rheology for dense granular flows."""
+"""Implementation of µ(I) rheology with selectable static regularization."""
 
-from typing import Optional, Tuple
+from __future__ import annotations
+
+from typing import Literal
 
 import equinox as eqx
 import jax
@@ -16,6 +18,50 @@ from jaxtyping import Array, Float
 
 from ..material_points.material_points import MaterialPointState
 from .constitutive_law import ConstitutiveLaw, ConstitutiveLawState
+
+StaticRegularizationType = Literal["exp", "sr"]
+
+
+def _static_regularization_exp(shear_rate, regularization_rate):
+    """Return ``(1-exp(-gamma/rate))/gamma`` and its zero-rate limit.
+
+    The shear-rate invariant is nonnegative. The condition below evaluates the
+    regular expression for positive rates and supplies its analytical
+    ``1 / regularization_rate`` limit exactly at zero; it is not a sign test for
+    a signed shear component.
+    """
+    shear_rate_safe = jnp.maximum(shear_rate, jnp.finfo(shear_rate.dtype).tiny)
+    return jnp.where(
+        shear_rate > 0.0,
+        -jnp.expm1(-shear_rate / regularization_rate) / shear_rate_safe,
+        1.0 / regularization_rate,
+    )
+
+
+def _static_regularization_sr(shear_rate, alpha):
+    """Return ``1 / sqrt(shear_rate**2 + alpha**2)``."""
+    return 1.0 / jnp.sqrt(shear_rate**2 + alpha**2)
+
+
+def _static_regularization_ratio(
+    shear_rate,
+    regularization_type: StaticRegularizationType,
+    alpha,
+    regularization_rate,
+):
+    """Dispatch static-viscosity regularization used in eta_static."""
+    if regularization_type == "exp":
+        return _static_regularization_exp(shear_rate, regularization_rate)
+    if regularization_type == "sr":
+        return _static_regularization_sr(shear_rate, alpha)
+    raise ValueError("static_regularization must be one of {'exp', 'sr'}")
+
+
+def _apply_viscosity_cfl(viscosity, density, dt, cell_size, viscosity_cfl):
+    """Cap viscosity at the explicit diffusion limit for the current discretization."""
+    dt_safe = jnp.maximum(dt, jnp.finfo(jnp.asarray(dt).dtype).tiny)
+    viscosity_limit = viscosity_cfl * density * cell_size**2 / dt_safe
+    return jnp.minimum(viscosity, viscosity_limit)
 
 
 class MuIIncompressibleState(ConstitutiveLawState):
@@ -35,9 +81,14 @@ class MuI_IC(ConstitutiveLaw):
     response.  ``USLIncompressibleAFLIP`` supplies pressure as a Lagrange
     multiplier and enforces the discrete constraint ``div(v) = 0``.
 
-    The explicit viscous CFL limit is a numerical regularization, not a material
-    parameter. If it is active in a steady flow, the response is a capped
-    Newtonian branch rather than the requested local mu(I) rheology.
+    ``static_regularization='exp'`` applies the exponential form
+    ``(1 - exp(-shear_rate / regularization_rate)) / shear_rate``. The
+    ``'sr'`` option applies the square-root form
+    ``1 / sqrt(shear_rate**2 + alpha**2)``.
+
+    The explicit viscous CFL limit is a numerical regularization, not a
+    material parameter. If it is active in a steady flow, the response is a
+    capped Newtonian branch rather than the requested local mu(I) rheology.
     """
 
     mu_s: float | Float[Array, ""]
@@ -48,6 +99,9 @@ class MuI_IC(ConstitutiveLaw):
     p_min_calc: float | Float[Array, ""]
     cell_size: float | Float[Array, ""]
     viscosity_cfl: float | Float[Array, ""]
+    alpha: float | Float[Array, ""]
+    regularization_rate: float | Float[Array, ""]
+    static_regularization: StaticRegularizationType = eqx.field(static=True)
 
     def __init__(
         self,
@@ -58,6 +112,9 @@ class MuI_IC(ConstitutiveLaw):
         d_p: float | Float[Array, ""],
         cell_size: float | Float[Array, ""],
         rho_p: float | Float[Array, ""] = 2650.0,
+        alpha: float | Float[Array, ""] = 74.0,
+        regularization_rate: float | Float[Array, ""] = 28.0,
+        static_regularization: StaticRegularizationType = "exp",
         p_min_calc: float | Float[Array, ""] = 0.0,
         viscosity_cfl: float | Float[Array, ""] = 0.125,
         requires_F_reset: bool = True,
@@ -67,6 +124,15 @@ class MuI_IC(ConstitutiveLaw):
         self.I_0 = I_0
         self.d_p = d_p
         self.rho_p = rho_p
+        if alpha <= 0.0:
+            raise ValueError("alpha must be positive")
+        if regularization_rate <= 0.0:
+            raise ValueError("regularization_rate must be positive")
+        if static_regularization not in ("exp", "sr"):
+            raise ValueError("static_regularization must be one of {'exp', 'sr'}")
+        self.alpha = alpha
+        self.regularization_rate = regularization_rate
+        self.static_regularization = static_regularization
         self.p_min_calc = p_min_calc
         self.cell_size = cell_size
         self.viscosity_cfl = viscosity_cfl
@@ -91,29 +157,28 @@ class MuI_IC(ConstitutiveLaw):
 
     def _viscosity_components(self, shear_rate, pressure):
         """Return the static-friction and finite dynamic viscosity terms."""
-        pressure = jnp.maximum(pressure, 0.0)
-        pressure_safe = jnp.maximum(pressure, self.p_min_calc)
-
-        shear_rate_safe = jnp.maximum(shear_rate, jnp.finfo(shear_rate.dtype).tiny)
-        eta_static = self.mu_s * pressure_safe / shear_rate_safe
+        pressure_safe = jnp.maximum(jnp.maximum(pressure, 0.0), self.p_min_calc)
+        ratio = _static_regularization_ratio(
+            shear_rate,
+            self.static_regularization,
+            self.alpha,
+            self.regularization_rate,
+        )
+        eta_static = self.mu_s * pressure_safe * ratio
         pressure_scale = self.I_0 * jnp.sqrt(pressure_safe / self.rho_p)
         eta_dynamic = (self.d_p * pressure_safe * (self.mu_d - self.mu_s)) / (
             pressure_scale + self.d_p * shear_rate + 1.0e-30
         )
         return eta_static, eta_dynamic
 
-    def _limit_viscosity(self, viscosity, density, dt):
-        """Apply the explicit-CFL viscosity safeguard."""
-        dt_safe = jnp.maximum(dt, jnp.finfo(jnp.asarray(dt).dtype).tiny)
-        viscosity_limit = self.viscosity_cfl * density * self.cell_size**2 / dt_safe
-        return jnp.minimum(viscosity, viscosity_limit)
-
     def _update_stress(self, L, pressure, density, dt):
         """Return total compression-positive stress for one material point."""
         D_dev, shear_rate = self._kinematics(L)
         pressure = jnp.maximum(pressure, 0.0)
         eta_static, eta_dynamic = self._viscosity_components(shear_rate, pressure)
-        viscosity = self._limit_viscosity(eta_static + eta_dynamic, density, dt)
+        viscosity = _apply_viscosity_cfl(
+            eta_static + eta_dynamic, density, dt, self.cell_size, self.viscosity_cfl
+        )
 
         return pressure * jnp.eye(3) + 2.0 * viscosity * D_dev
 
@@ -143,16 +208,7 @@ class MuI_IC(ConstitutiveLaw):
 
 
 class MuI_IC_regularized(MuI_IC):
-    """Exponentially regularized incompressible local mu(I).
-
-    Only the divergent static contribution ``mu_s p / shear_rate`` is
-    regularized, exactly as in Eqs. (13)--(16) of Franci and Cremonesi (2019).
-    The Papanastasiou form has the finite zero-shear limit
-    ``mu_s p / regularization_rate``.
-
-    """
-
-    regularization_rate: float | Float[Array, ""]
+    """Compatibility name for ``MuI_IC(static_regularization='exp')``."""
 
     def __init__(
         self,
@@ -163,13 +219,11 @@ class MuI_IC_regularized(MuI_IC):
         d_p: float | Float[Array, ""],
         cell_size: float | Float[Array, ""],
         rho_p: float | Float[Array, ""] = 2650.0,
-        regularization_rate: float | Float[Array, ""] = 1.0e-2,
+        regularization_rate: float | Float[Array, ""] = 28.0,
         p_min_calc: float | Float[Array, ""] = 0.0,
         viscosity_cfl: float | Float[Array, ""] = 0.125,
         requires_F_reset: bool = True,
     ):
-        if regularization_rate <= 0.0:
-            raise ValueError("regularization_rate must be positive")
         super().__init__(
             mu_s=mu_s,
             mu_d=mu_d,
@@ -177,27 +231,9 @@ class MuI_IC_regularized(MuI_IC):
             d_p=d_p,
             cell_size=cell_size,
             rho_p=rho_p,
+            regularization_rate=regularization_rate,
+            static_regularization="exp",
             p_min_calc=p_min_calc,
             viscosity_cfl=viscosity_cfl,
             requires_F_reset=requires_F_reset,
         )
-        self.regularization_rate = regularization_rate
-
-    def _viscosity_components(self, shear_rate, pressure):
-        pressure_safe = jnp.maximum(jnp.maximum(pressure, 0.0), self.p_min_calc)
-        rate = self.regularization_rate
-        # shear_rate is nonnegative; this branch supplies the analytical
-        # zero-shear limit 1 / regularization_rate and avoids zero in the denominator.
-        ratio = jnp.where(
-            shear_rate > 0.0,
-            -jnp.expm1(-shear_rate / rate)
-            / jnp.maximum(shear_rate, jnp.finfo(shear_rate.dtype).tiny),
-            1.0 / rate,
-        )
-        eta_static = self.mu_s * pressure_safe * ratio
-
-        pressure_scale = self.I_0 * jnp.sqrt(pressure_safe / self.rho_p)
-        eta_dynamic = (self.d_p * pressure_safe * (self.mu_d - self.mu_s)) / (
-            pressure_scale + self.d_p * shear_rate + 1.0e-30
-        )
-        return eta_static, eta_dynamic
