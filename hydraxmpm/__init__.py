@@ -81,7 +81,8 @@ from .constitutive_laws.elasto_plastic_curved import (
 
 # Incompressible version
 from .constitutive_laws.mu_i_incompressible import (
-    MuI_Incompressible,
+    MuI_IC,
+    MuI_IC_regularized,
     MuIIncompressibleState,
 )
 

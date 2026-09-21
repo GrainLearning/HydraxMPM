@@ -30,7 +30,7 @@ from ..constitutive_laws.constitutive_law import (
 )
 from ..constitutive_laws.linearelastic import LinearElasticLaw
 from ..constitutive_laws.newtonfluid import NewtonFluid
-from ..constitutive_laws.mu_i_incompressible import MuI_Incompressible, MuIIncompressibleState
+from ..constitutive_laws.mu_i_incompressible import MuI_IC, MuIIncompressibleState
 from ..constitutive_laws.mu_i_explicit import MuIExplicit, MuIExplicitState
 
 from typing import List, Tuple, Optional, Any, Dict, Callable
@@ -154,7 +154,7 @@ class SimBuilder:
             law_state = law.create_state()
         elif isinstance(law, MuIExplicit) and law_state is None:
             law_state = law.create_state()
-        elif isinstance(law, MuI_Incompressible) and law_state is None:
+        elif isinstance(law, MuI_IC) and law_state is None:
             law_state = law.create_state_from_pressure(
                 pressure_stack=law_kwargs.get("pressure_stack", None)
             )
