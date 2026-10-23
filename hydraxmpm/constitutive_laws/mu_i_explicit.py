@@ -100,17 +100,19 @@ class MuIExplicit(ConstitutiveLaw):
 
         self.debug_convergence = debug_convergence
 
-    def create_state(self, mp_state: Optional[MaterialPointState] = None) -> MuIExplicitState:
+    def create_state(
+        self, mp_state: Optional[MaterialPointState] = None
+    ) -> MuIExplicitState:
         return MuIExplicitState()
 
-    def give_v_0_stack(self, density0_stack):
-        """Calculate reference specific volume v_0 = rho_p / rho_0."""
-        return self.rho_p / density0_stack
+    def give_v_ref_stack(self, density_ref_stack):
+        """Calculate reference specific volume v_ref = rho_p / rho_ref."""
+        return self.rho_p / density_ref_stack
 
     def give_density_stack(
         self,
         p_stack,
-        density0_stack,
+        density_ref_stack,
     ):
         """Get reference density given current pressure
         and density
@@ -118,14 +120,14 @@ class MuIExplicit(ConstitutiveLaw):
 
         # specific volume at reference pressure
 
-        v_0 = self.give_v_0_stack(density0_stack)
+        v_ref = self.give_v_ref_stack(density_ref_stack)
 
         # specific volume at current pressure
-        v = v_0 * jnp.exp(-p_stack / self.K)
+        v = v_ref * jnp.exp(-p_stack / self.K)
 
         return self.rho_p / v
 
-    def _update_stress(self, F_inc, rho, density0, dt):
+    def _update_stress(self, F_inc, rho, density_ref, dt):
 
         # velocity gradient
         # Compression is positive
@@ -139,10 +141,10 @@ class MuIExplicit(ConstitutiveLaw):
 
         dot_gamma = jnp.sqrt(jnp.maximum(2.0 * jnp.sum(deps_dev * deps_dev), 1e-16))
 
-        # Hencky EOS: p = K * log(rho/density0)
-        p = self.K * jnp.log(jnp.maximum(rho / density0, 1e-17))
+        # Hencky EOS: p = K * log(rho/density_ref)
+        p = self.K * jnp.log(jnp.maximum(rho / density_ref, 1e-17))
 
-        J = density0 / jnp.maximum(rho, 1e-9)
+        J = density_ref / jnp.maximum(rho, 1e-9)
 
         def connected_update():
 
@@ -155,7 +157,9 @@ class MuIExplicit(ConstitutiveLaw):
             # #  pressure confinement term
             pconf = self.I_0 * jnp.sqrt(p_safe / self.rho_p)
 
-            eta_d = (self.d_p * p_safe * delta_mu) / (pconf + self.d_p * dot_gamma)
+            eta_d = (self.d_p * p_safe * delta_mu) / (
+                pconf + self.d_p * dot_gamma + 1e-12
+            )
 
             eta_total = eta_s + eta_d
 
@@ -172,11 +176,14 @@ class MuIExplicit(ConstitutiveLaw):
         return stress_next
 
     def update(
-        self, mp_state: MaterialPointState, law_state: MuIExplicitState, dt: float
+        self,
+        mp_state: MaterialPointState,
+        law_state: MuIExplicitState,
+        dt: float | Float[Array, ""],
     ) -> Tuple[MaterialPointState, MuIExplicitState]:
 
         new_stress_stack = jax.vmap(self._update_stress, in_axes=(0, 0, 0, None))(
-            mp_state.F_inc_stack, mp_state.density_stack, mp_state.density0_stack, dt
+            mp_state.F_inc_stack, mp_state.density_stack, mp_state.density_ref_stack, dt
         )
 
         new_mp = eqx.tree_at(lambda s: s.stress_stack, mp_state, new_stress_stack)

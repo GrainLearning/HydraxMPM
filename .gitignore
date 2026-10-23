@@ -25,6 +25,10 @@ polyscope.ini
 settings.json
 
 flowdex/
+.stfolder/
+projects/collapse/output/
+projects/element_tests/plots/
+projects/granular_chute_flow/output/
 
 # C extensions
 *.so

@@ -22,7 +22,7 @@ from mcc_benchmark_config import (
     N,
     NUM_STEPS,
     NU,
-    P_REF,
+    p_ref_model,
     RHO_P,
     SENSITIVITY_AXIAL_STRAINS,
     SENSITIVITY_PROBE_SCALE,
@@ -39,7 +39,7 @@ def create_mcc() -> hdx.ModifiedCamClay:
         lam=LAM,
         kap=KAP,
         N=N,
-        p_ref=P_REF,
+        p_ref_model=p_ref_model,
         rho_p=RHO_P,
     )
 
@@ -90,17 +90,18 @@ def local_stress_response(
 
 def continuation_increments(prediction: np.ndarray, state_steps: np.ndarray):
     next_rows = np.minimum(state_steps + 1, NUM_STEPS)
-    return np.column_stack(
-        (
-            prediction["axial_increment"][next_rows],
-            prediction["radial_increment"][next_rows],
+    return (
+        np.column_stack(
+            (
+                prediction["axial_increment"][next_rows],
+                prediction["radial_increment"][next_rows],
+            )
         )
-    ) * SENSITIVITY_PROBE_SCALE
+        * SENSITIVITY_PROBE_SCALE
+    )
 
 
-def evaluate_ad_tangents(
-    prediction: np.ndarray, state_steps: np.ndarray
-) -> np.ndarray:
+def evaluate_ad_tangents(prediction: np.ndarray, state_steps: np.ndarray) -> np.ndarray:
     increments = continuation_increments(prediction, state_steps)
     tangent = jax.jacfwd(local_stress_response, argnums=1)
     batched_tangent = jax.jit(jax.vmap(tangent, in_axes=(None, 0, 0, 0, 0, 0)))
@@ -121,9 +122,9 @@ def compute_tangent_sensitivities(
     prediction: np.ndarray,
     analytical,
 ) -> list[dict[str, float | str]]:
-    steps = np.rint(
-        np.asarray(SENSITIVITY_AXIAL_STRAINS) / (AXIAL_RATE * DT)
-    ).astype(int)
+    steps = np.rint(np.asarray(SENSITIVITY_AXIAL_STRAINS) / (AXIAL_RATE * DT)).astype(
+        int
+    )
     ad_tangents = evaluate_ad_tangents(prediction, steps)
     rows = []
     for step, ad_tangent in zip(steps, ad_tangents, strict=True):
@@ -170,9 +171,7 @@ def compute_tangent_error_history(
         / reference_norm[:, np.newaxis, np.newaxis]
     )
     total_error = (
-        100.0
-        * np.linalg.norm(ad_tangent - reference, axis=(1, 2))
-        / reference_norm
+        100.0 * np.linalg.norm(ad_tangent - reference, axis=(1, 2)) / reference_norm
     )
     return {
         "mode": mode,

@@ -43,6 +43,7 @@ from .constitutive_law import (
 
 from jaxtyping import Float, Array
 
+
 def yield_function(p, p_c, q, M):
     return ((q * q) / (M * M)) + p * p - p_c * p
 
@@ -79,18 +80,18 @@ def get_G(nu, K):
     return G
 
 
-def get_v_ncl(p_c, p_ref, N, lam):
+def get_v_ncl(p_c, p_ref_model, N, lam):
     """Critical state specific volume"""
-    return N * (p_ref / (p_c)) ** lam
+    return N * (p_ref_model / (p_c)) ** lam
 
 
-def get_v_csl(p, p_ref, N, lam, kap):
+def get_v_csl(p, p_ref_model, N, lam, kap):
     """
     Compute specific volume on the Critical State Line (CSL) at pressure p.
 
     """
     gamma = N * jnp.power(2.0, kap - lam)
-    return gamma * (p_ref / p) ** lam
+    return gamma * (p_ref_model / p) ** lam
 
 
 def get_v_f_kappa(p_c, p, kap):
@@ -98,9 +99,9 @@ def get_v_f_kappa(p_c, p, kap):
     return (p_c / p) ** kap
 
 
-def get_v_sl(p_c, p, p_ref, N, lam, kap):
+def get_v_sl(p_c, p, p_ref_model, N, lam, kap):
     """Swelling line specific volume"""
-    v_ncl = get_v_ncl(p_c, p_ref, N, lam)
+    v_ncl = get_v_ncl(p_c, p_ref_model, N, lam)
     v_elas = get_v_f_kappa(p_c, p, kap)
     return v_ncl * v_elas
 
@@ -109,23 +110,23 @@ def get_qp_ys(p_c, p, M):
     return M * jnp.sqrt((p_c / p) - 1)
 
 
-def get_pressure_from_eps_v_e(eps_v_e, p_0, kap):
-    return p_0 * (jnp.expm1(eps_v_e / kap) + 1.0)
+def get_pressure_from_eps_v_e(eps_v_e, p_initial, kap):
+    return p_initial * (jnp.expm1(eps_v_e / kap) + 1.0)
 
 
-def get_p_c_from_eps_v_p(eps_v_p, p_c0, cp):
-    return p_c0 * (jnp.expm1(eps_v_p / cp) + 1.0)
+def get_p_c_from_eps_v_p(eps_v_p, p_c_initial, cp):
+    return p_c_initial * (jnp.expm1(eps_v_p / cp) + 1.0)
 
 
-def get_eps_v_p_hr(p_c, p_c0, cp):
-    return cp * jnp.log(p_c / p_c0)
+def get_eps_v_p_hr(p_c, p_c_initial, cp):
+    return cp * jnp.log(p_c / p_c_initial)
 
 
-def get_eps_v_e(p, p_0, kap):
-    return kap * jnp.log(p / p_0)
+def get_eps_v_e(p, p_initial, kap):
+    return kap * jnp.log(p / p_initial)
 
 
-def invert_stress(tau, p_ref, kap, nu):
+def invert_stress(tau, p_ref_model, kap, nu):
 
     p = jnp.trace(tau) / 3.0
     s_tau = tau - p * jnp.eye(3)
@@ -136,7 +137,7 @@ def invert_stress(tau, p_ref, kap, nu):
 
     # compute strains
 
-    eps_v_e = get_eps_v_e(p, p_ref, kap)
+    eps_v_e = get_eps_v_e(p, p_ref_model, kap)
 
     eps_q_e_tensor = s_tau / (2.0 * G)
 
@@ -151,8 +152,8 @@ class ModifiedCamClayHEState(ConstitutiveLawState):
     eps_v_p_stack: Float[Array, "num_points"]
     convergence: Optional[Convergence] = None
 
-    def get_p_c(self, lam, kap, p_ref):
-        return p_ref * jnp.exp(self.eps_v_p_stack / (lam - kap))
+    def get_p_c(self, lam, kap, p_ref_model):
+        return p_ref_model * jnp.exp(self.eps_v_p_stack / (lam - kap))
 
 
 class ModifiedCamClayHE(ConstitutiveLaw):
@@ -166,7 +167,7 @@ class ModifiedCamClayHE(ConstitutiveLaw):
     lam: float | Float[Array, ""]
     kap: float | Float[Array, ""]
     N: Optional[float | Float[Array, ""]] = None  # Specific volume at p=1 kPa on NCL
-    p_ref: float | Float[Array, ""] = 1_000.0  # 1 kPa
+    p_ref_model: float | Float[Array, ""] = 1_000.0  # 1 kPa
 
     # Stability
     K_min: Optional[float | Float[Array, ""]] = None
@@ -199,7 +200,7 @@ class ModifiedCamClayHE(ConstitutiveLaw):
         lam: float | Float[Array, ""],
         kap: float | Float[Array, ""],
         N: float | Float[Array, ""],
-        p_ref: float | Float[Array, ""] = 1_000,  # 1 kPa
+        p_ref_model: float | Float[Array, ""] = 1_000,  # 1 kPa
         K_min: float | Float[Array, ""] = None,
         K_max: float | Float[Array, ""] = None,
         p_t: Optional[float | Float[Array, ""]] = 0.0,
@@ -212,7 +213,7 @@ class ModifiedCamClayHE(ConstitutiveLaw):
         self.M = M
         self.lam = lam
         self.kap = kap
-        self.p_ref = p_ref
+        self.p_ref_model = p_ref_model
         self.rho_p = rho_p
         self.N = N
 
@@ -227,15 +228,16 @@ class ModifiedCamClayHE(ConstitutiveLaw):
         self.debug_convergence = debug_convergence
 
     @classmethod
-    def give_N_from_density0_stack(cls, density0_stack, rho_p):
+    def give_N_from_density_ref_stack(cls, density_ref_stack, rho_p):
         """
-        Assume all density0_stack corresponds to the same N,
-        and compute N from density0_stack and rho_p.
+        Assume all density_ref_stack corresponds to the same N,
+        and compute N from density_ref_stack and rho_p.
+
         """
         # return float for user API
-        return rho_p / density0_stack
+        return rho_p / density_ref_stack
 
-    def give_density0_stack(self, v_ref_stack):
+    def give_density_ref_stack(self):
         return jnp.atleast_1d(self.rho_p / self.N)
 
     def give_density_stack(self, p_stack, p_c_stack=None):
@@ -243,7 +245,7 @@ class ModifiedCamClayHE(ConstitutiveLaw):
         if p_c_stack is None:
             p_c_stack = p_stack
 
-        v = get_v_sl(p_c_stack, p_stack, self.p_ref, self.N, self.lam, self.kap)
+        v = get_v_sl(p_c_stack, p_stack, self.p_ref_model, self.N, self.lam, self.kap)
         return self.rho_p / v
 
     def give_stress_stack(self, p_stack, p_c_stack=None, q_stack=None):
@@ -279,18 +281,17 @@ class ModifiedCamClayHE(ConstitutiveLaw):
     ) -> ModifiedCamClayHEState:
 
         be_initial, p_stack = jax.vmap(invert_stress, in_axes=(0, None, None, None))(
-            stress_stack, self.p_ref, self.kap, self.nu
+            stress_stack, self.p_ref_model, self.kap, self.nu
         )
 
         # normally consolidated state
         if p_c_stack is None:
             p_c_stack = p_stack
 
-        eps_v_p_stack = get_eps_v_p_hr(p_c_stack, self.p_ref, self._cp)
+        eps_v_p_stack = get_eps_v_p_hr(p_c_stack, self.p_ref_model, self._cp)
 
         convergence = None
         if self.debug_convergence:
-
             jacobians = jnp.zeros(
                 (
                     p_stack.shape[0],
@@ -352,7 +353,7 @@ class ModifiedCamClayHE(ConstitutiveLaw):
 
         eps_e_v_tr = jnp.maximum(eps_e_v_tr, 0.0)
 
-        p_tr = get_pressure_from_eps_v_e(eps_e_v_tr, self.p_ref, self.kap)
+        p_tr = get_pressure_from_eps_v_e(eps_e_v_tr, self.p_ref_model, self.kap)
 
         K_tr = get_K(self.kap, p_tr, self.K_min, self.K_max)
         G_tr = get_G(self.nu, K_tr)
@@ -361,7 +362,7 @@ class ModifiedCamClayHE(ConstitutiveLaw):
         sqrt_J2_tr = jnp.sqrt(jnp.maximum(0.5 * jnp.sum(s_tr**2), 1e-12))
         q_tr = jnp.sqrt(3.0) * sqrt_J2_tr
 
-        p_c_tr = get_p_c_from_eps_v_p(eps_v_p_prev, self.p_ref, self._cp)
+        p_c_tr = get_p_c_from_eps_v_p(eps_v_p_prev, self.p_ref_model, self._cp)
 
         yf = yield_function(p_tr, p_c_tr, q_tr, self.M)
         is_ep = yf > 0.0
@@ -393,12 +394,12 @@ class ModifiedCamClayHE(ConstitutiveLaw):
                 pmulti, u_p_c = sol
                 p_c_next = jnp.exp(u_p_c)
 
-                eps_p_v_hr = get_eps_v_p_hr(p_c_next, self.p_ref, self._cp)
+                eps_p_v_hr = get_eps_v_p_hr(p_c_next, self.p_ref_model, self._cp)
 
                 deps_p_v_hr = eps_p_v_hr - eps_v_p_prev
 
                 p_next = get_pressure_from_eps_v_e(
-                    eps_e_v_tr - deps_p_v_hr, self.p_ref, self.kap
+                    eps_e_v_tr - deps_p_v_hr, self.p_ref_model, self.kap
                 )
 
                 K_next = get_K(self.kap, p_next, self.K_min, self.K_max)
@@ -434,8 +435,6 @@ class ModifiedCamClayHE(ConstitutiveLaw):
             def step_fn(carry, _):
                 x = carry
 
-                # Here we compute the Jacobian via AD
-                # TODO can be optimized further via analytical Jacobian...
                 R_func = lambda v: residuals(v, None)[0]
 
                 # Using forward-mode AD for Jacobian (fast for 2x2)
@@ -481,7 +480,7 @@ class ModifiedCamClayHE(ConstitutiveLaw):
 
             p_next, s_next, G_next, K_next, eps_p_v_hr = aux
 
-            eps_e_v_next = get_eps_v_e(p_next, self.p_ref, self.kap)
+            eps_e_v_next = get_eps_v_e(p_next, self.p_ref_model, self.kap)
 
             K_next = get_K(self.kap, p_next, self.K_min, self.K_max)
             G_next = get_G(self.nu, K_next)
@@ -516,21 +515,19 @@ class ModifiedCamClayHE(ConstitutiveLaw):
         return stress_next, be_next, eps_v_p_next, convergence
 
     def get_dt_crit(
-            self,
-            mp_state: MaterialPointState,
-            cell_size: float,
-            alpha: float = 0.5
-        ) -> Float[Array, ""]:
-            density = mp_state.mass_stack / mp_state.volume_stack
-            p = jnp.maximum(mp_state.pressure_stack, self.p_min_calc)
-            K = get_K(self.kap, p, self.K_min, self.K_max)
-            G = get_G(self.nu, K)
+        self, mp_state: MaterialPointState, cell_size: float, alpha: float = 0.5
+    ) -> Float[Array, ""]:
+        density = mp_state.mass_stack / mp_state.volume_stack
+        p = jnp.maximum(mp_state.pressure_stack, self.p_min_calc)
+        K = get_K(self.kap, p, self.K_min, self.K_max)
+        G = get_G(self.nu, K)
 
-            c_p = jnp.sqrt((K + (4.0 / 3.0) * G) / density)
-            vel_mag = jnp.linalg.norm(mp_state.velocity_stack, axis=1)
-            max_speed = jnp.max(c_p + vel_mag)
+        c_p = jnp.sqrt((K + (4.0 / 3.0) * G) / density)
+        vel_mag = jnp.linalg.norm(mp_state.velocity_stack, axis=1)
+        max_speed = jnp.max(c_p + vel_mag)
 
-            return (alpha * cell_size) / (max_speed + 1e-9)
+        return (alpha * cell_size) / (max_speed + 1e-9)
+
 
 # This code makes available helper functions on the class for user-facing API
 _helpers = (
@@ -575,7 +572,7 @@ for _name in _helpers:
 #     # Since it's NC (on yield surface), we technically use the NCL at p_s
 #     # or the swelling line from p_s back to p. They meet at the yield surface.
 #     specific_volume_stack = get_v_sl(
-#         p_c_stack, p_stack, self.p_ref, self.N, self.lam, self.kap
+#         p_c_stack, p_stack, self.p_ref_model, self.N, self.lam, self.kap
 #     )
 
 #     density_stack = self.rho_p / specific_volume_stack
@@ -604,7 +601,7 @@ for _name in _helpers:
 #         # Let A = lam - kap
 #         # ps = [ (Gamma * pref^lam) / (v * p^kap) ] ^ (1/A)
 
-#         numerator = self.N * (self.p_ref**self.lam)
+#         numerator = self.N * (self.p_ref_model**self.lam)
 #         denominator = specific_volume_stack * (p_stack**self.kap)
 #         exponent = 1.0 / (self.lam - self.kap)
 

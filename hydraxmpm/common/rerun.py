@@ -30,6 +30,7 @@ Explanation:
     ```
 
 """
+
 import rerun as rr
 import numpy as np
 import jax
@@ -170,19 +171,17 @@ class RerunVisualizer:
         ppc=1,
         scale_radius=1.0,
         v_min=None,
-        v_max=None
+        v_max=None,
     ):
         """
         Logs the material points to Rerun. (internal use only)
         """
-        # TODO add more flexibility on what to log (e.g., forces, stress, etc.)
-        # Also colors
         if cmap is None:
             cmap = plt.get_cmap("turbo")
 
         positions = np.array(mp_state.position_stack)
         num_points, dim = positions.shape
-        volumes = np.array(mp_state.volume0_stack)
+        volumes = np.array(mp_state.volume_ref_stack)
 
         if dim == 2:
             _point_radius = np.sqrt(volumes / np.pi)
@@ -268,7 +267,6 @@ class RerunVisualizer:
         end = end + np.ones(dim) * cell_size
 
         if dim == 2:
-
             # rerun flips the Y axis for 2D visualizations
             end[1] = -end[1]
             origin[1] = -origin[1]
@@ -291,7 +289,6 @@ class RerunVisualizer:
                 rr.Boxes3D(
                     mins=[origin],
                     sizes=[sizes],
-
                     colors=[[100, 100, 100]],
                     fill_mode="wireframe",  # Wireframe box
                 ),
@@ -341,7 +338,6 @@ class RerunVisualizer:
         sdf_grid = np.array(sdf_values).reshape(*aspect_size)
 
         if dim == 2:
-
             # extract Contours (lines where SDF=0)
             contours = measure.find_contours(sdf_grid, level=0.0)
 
@@ -349,7 +345,6 @@ class RerunVisualizer:
             all_strips = []
             # print(f"Extracted {len(contours)} contour(s) for SDF boundary visualization.")
             for i, contour in enumerate(contours):
-
                 # Get world coordinates
                 world_x = start[0] + contour[:, 0] * step_size
                 world_y = start[1] + contour[:, 1] * step_size
@@ -372,9 +367,7 @@ class RerunVisualizer:
             )
 
         elif dim == 3:
-
             try:
-
                 verts, faces, normals, _ = measure.marching_cubes(sdf_grid, level=0.0)
 
                 # skimage returns (row/y, col/x, slice/z)
@@ -401,87 +394,86 @@ class RerunVisualizer:
                 # Happens if object is fully outside or fully inside (no surface found)
                 pass
 
-
     def log_p2g_array(
-            self,
-            state, 
-            solver,
-            v_min=None,
-            v_max=None,
-            property_name="velocity_stack", 
-            label="grid_field",
-            cmap=None,
-            scale_radius=0.3,
-            threshold=1e-6,  # Added: ignore values below this
-            alpha=1.0        # Added: 0.0 (transparent) to 1.0 (opaque)
-        ):
-            if cmap is None:
-                cmap = plt.get_cmap("turbo")
-            
-            # 1. Generate the grid data
-            # Note: 'values' corresponds to every node in the GridDomain
-            values = np.array(p2g_helper(state, solver, property_name, normalize=True))
-            
-            g_idx = solver.couplings[0].g_idx
-            domain = solver.grid_domains[g_idx]
-            positions = np.array(domain.position_stack) 
+        self,
+        state,
+        solver,
+        v_min=None,
+        v_max=None,
+        property_name="velocity_stack",
+        label="grid_field",
+        cmap=None,
+        scale_radius=0.3,
+        threshold=1e-6,  # Added: ignore values below this
+        alpha=1.0,  # Added: 0.0 (transparent) to 1.0 (opaque)
+    ):
+        if cmap is None:
+            cmap = plt.get_cmap("turbo")
 
-            # 2. Calculate Magnitude for Thresholding and Normalization
-            if values.ndim > 1:
-                reduce_axes = tuple(range(1, values.ndim))
-                scalar_field = np.linalg.norm(values, axis=reduce_axes)
-            else:
-                scalar_field = values
+        # 1. Generate the grid data
+        # Note: 'values' corresponds to every node in the GridDomain
+        values = np.array(p2g_helper(state, solver, property_name, normalize=True))
 
-            scalar_field = np.nan_to_num(scalar_field)
+        g_idx = solver.couplings[0].g_idx
+        domain = solver.grid_domains[g_idx]
+        positions = np.array(domain.position_stack)
 
-            # 3. Apply Threshold Mask (Important for MPM grid performance)
-            # We only want to log nodes that actually contain data
-            mask = scalar_field > threshold
-            if not np.any(mask):
-                return # Skip logging if grid is empty
+        # 2. Calculate Magnitude for Thresholding and Normalization
+        if values.ndim > 1:
+            reduce_axes = tuple(range(1, values.ndim))
+            scalar_field = np.linalg.norm(values, axis=reduce_axes)
+        else:
+            scalar_field = values
 
-            active_positions = positions[mask]
-            active_scalar = scalar_field[mask]
+        scalar_field = np.nan_to_num(scalar_field)
 
-            # 4. Normalize and Map Colors
-            if v_min is None:
-                v_min = np.min(active_scalar)
-            if v_max is None:
-                v_max = np.max(active_scalar)
+        # 3. Apply Threshold Mask (Important for MPM grid performance)
+        # We only want to log nodes that actually contain data
+        mask = scalar_field > threshold
+        if not np.any(mask):
+            return  # Skip logging if grid is empty
 
-            if v_max - v_min < 1e-6:
-                normalized = np.zeros_like(active_scalar)
-            else:
-                normalized = np.clip((active_scalar - v_min) / (v_max - v_min), 0, 1)
+        active_positions = positions[mask]
+        active_scalar = scalar_field[mask]
 
-            # cmap returns (N, 4) -> Red, Green, Blue, Alpha
-            colors = cmap(normalized)
-            
-            # 5. Apply Opacity
-            colors[:, 3] = alpha 
+        # 4. Normalize and Map Colors
+        if v_min is None:
+            v_min = np.min(active_scalar)
+        if v_max is None:
+            v_max = np.max(active_scalar)
 
-            # 6. Log to Rerun
-            radius = domain.cell_size * scale_radius
-            
-            if domain.dim == 2:
-                vis_pos = active_positions.copy()
-                # Rerun flips Y axis for 2D visualizations
-                vis_pos[:, 1] = -vis_pos[:, 1]
-                rr.log(
-                    f"{self.root_path}/{label}",
-                    rr.Points2D(
-                        vis_pos,
-                        colors=colors,
-                        radii=radius,
-                    ),
-                )
-            else:
-                rr.log(
-                    f"{self.root_path}/{label}",
-                    rr.Points3D(
-                        active_positions,
-                        colors=colors,
-                        radii=radius,
-                    ),
-                )
+        if v_max - v_min < 1e-6:
+            normalized = np.zeros_like(active_scalar)
+        else:
+            normalized = np.clip((active_scalar - v_min) / (v_max - v_min), 0, 1)
+
+        # cmap returns (N, 4) -> Red, Green, Blue, Alpha
+        colors = cmap(normalized)
+
+        # 5. Apply Opacity
+        colors[:, 3] = alpha
+
+        # 6. Log to Rerun
+        radius = domain.cell_size * scale_radius
+
+        if domain.dim == 2:
+            vis_pos = active_positions.copy()
+            # Rerun flips Y axis for 2D visualizations
+            vis_pos[:, 1] = -vis_pos[:, 1]
+            rr.log(
+                f"{self.root_path}/{label}",
+                rr.Points2D(
+                    vis_pos,
+                    colors=colors,
+                    radii=radius,
+                ),
+            )
+        else:
+            rr.log(
+                f"{self.root_path}/{label}",
+                rr.Points3D(
+                    active_positions,
+                    colors=colors,
+                    radii=radius,
+                ),
+            )

@@ -47,44 +47,123 @@ from ..grid.grid import GridDomain, GridArrays
 
 from ..utils.math_helpers import get_pressure
 
+
+def apply_delta_correction(
+    mp_state: MaterialPointState,
+    intr_cache: InteractionCache,
+    domain: GridDomain,
+) -> Tuple[Float[Array, "num_points dim"], Float[Array, ""]]:
+    """
+    Computes and applies the 1-step delta-correction (particle shifting) to reduce
+    spatial clumping errors (Baumgarten & Kamrin, 2023).
+
+    Returns:
+        new_positions: Shifted particle coordinates.
+        error_norm: The total L2-norm squared of the overshoot error ||[E]||_2^2.
+    """
+    dim = domain.dim
+    #
+    # Analytical background cell volume V_i = h^dim (Eq. 58)
+    V_i = domain.cell_size**dim
+
+    # -------------------------------------------------------------------------
+    # 1. Gather particle volumes to interaction space and map to nodes (Eq. 58)
+    # -------------------------------------------------------------------------
+    intr_vol = mp_state.volume_stack.at[intr_cache.point_ids].get()
+    weighted_vol = intr_cache.shape_vals * intr_vol
+
+    # Scatter particle volume to grid nodes: \sum_p v_p * S_ip
+    node_vol = (
+        jnp.zeros((domain.num_cells,)).at[intr_cache.node_hashes].add(weighted_vol)
+    )
+
+    # Nodal Overshoot Error: E_i = max(0, node_vol_i - V_i) (Eq. 58)
+    node_E = jnp.maximum(0.0, node_vol - V_i)
+
+    # Global squared error norm: ||[E]||_2^2 = \sum_i E_i^2 (Eq. 59)
+    total_error_norm_sq = jnp.sum(node_E**2)
+
+    # -------------------------------------------------------------------------
+    # 2. Compute error gradient w.r.t particle positions: 2 * v_p * \sum_i E_i * G_ip (Eq. 60/61)
+    # -------------------------------------------------------------------------
+    intr_E = node_E.at[intr_cache.node_hashes].get()
+    shape_grads = intr_cache.shape_grads[:, :dim]
+
+    # grad_interaction = 2 * v_p * E_i * \nabla N_i
+    grad_term = 2.0 * intr_vol[:, None] * (intr_E[:, None] * shape_grads)
+
+    # Scatter-add to particles to get \nabla_{x_p} ||[E]||_2^2
+    p_grad_E = (
+        jnp.zeros((mp_state.num_points, dim)).at[intr_cache.point_ids].add(grad_term)
+    )
+
+    # -------------------------------------------------------------------------
+    # 3. Compute optimal step size b0 and shift vector \delta x_p (Eq. 63 & 64)
+    # -------------------------------------------------------------------------
+    sum_grad_sq = jnp.sum(p_grad_E * p_grad_E)
+
+    # b_0 = ||[E]||_2^2 / \sum_p ||\nabla_{x_p} E||_2^2
+    safe_denom = jnp.where(sum_grad_sq > 1e-12, sum_grad_sq, 1.0)
+    b0 = jnp.where(sum_grad_sq > 1e-12, total_error_norm_sq / safe_denom, 0.0)
+
+    # Shift vector: \delta x_p = -b0 * \nabla_{x_p} ||[E]||_2^2
+    delta_x = -b0 * p_grad_E
+
+    # 4. Apply shift and clamp to domain boundaries
+    new_positions = mp_state.position_stack + delta_x
+
+    # Keep particles inside grid boundaries (padding by half a cell size)
+    origin = jnp.asarray(domain.origin, dtype=new_positions.dtype)
+    grid_size = jnp.asarray(domain.grid_size, dtype=new_positions.dtype)
+
+    min_bound = origin + 0.5 * domain.cell_size
+    max_bound = origin + (grid_size - 0.5) * domain.cell_size
+    new_positions = jnp.clip(new_positions, min_bound, max_bound)
+
+    return new_positions, total_error_norm_sq
+
+
 def apply_nodal_pressure_smoothing(
     stress_stack: Float[Array, "num_points 3 3"],
     mp_state: MaterialPointState,
     intr_cache: InteractionCache,
     grid_mass_stack: Float[Array, "num_grid_nodes"],
     num_grid_nodes: int,
-    dim: int
+    dim: int,
 ) -> Float[Array, "num_points 3 3"]:
     """
-    Smooths the pressure field using nodal averaging .
-    sigma_new = sigma_old + (P_noisy - P_smoothed) * I
+    Smooths the pressure field using mass-weighted nodal averaging.
+    sigma_new = sigma_old - (P_noisy - P_smoothed) * I  (for compression-positive)
     """
-    #  Compute the "Noisy" Pressure from current stress 
-    p_noisy = get_pressure(stress_stack)
-    
-    # Gather particle data to interaction level for scattering
+    # 1. Compute current "noisy" pressure (compression-positive: p = tr(sigma)/3)
+    p_noisy = jnp.trace(stress_stack, axis1=1, axis2=2) / 3.0
+
+    # 2. Gather to interaction level
     intr_p = p_noisy.at[intr_cache.point_ids].get()
     intr_mass = mp_state.mass_stack.at[intr_cache.point_ids].get()
-    
-    # P2G: Scatter weighted pressure to the grid
+
+    # 3. P2G: Scatter mass-weighted pressure to grid nodes
     weighted_p = intr_cache.shape_vals * intr_mass * intr_p
     node_p_num = jnp.zeros((num_grid_nodes,)).at[intr_cache.node_hashes].add(weighted_p)
-    
-    # Compute Nodal Average Pressure
-    grid_p_avg = node_p_num / (grid_mass_stack + 1e-12)
-    
-    # G2P: Gather smoothed pressure back to particles
-    p_smoothed = jnp.zeros((stress_stack.shape[0],)).at[intr_cache.point_ids].add(
-        intr_cache.shape_vals * grid_p_avg.at[intr_cache.node_hashes].get()
-    )
-    
-    # Correct the Stress Tensor
-    p_diff = p_noisy - p_smoothed
-    
 
-    correction = p_diff[:, None, None] * jnp.eye(3)
-    
+    # Compute nodal average pressure (with small mass cutoff to protect empty air nodes)
+    safe_grid_mass = jnp.where(grid_mass_stack > 1e-6, grid_mass_stack, 1.0)
+    grid_p_avg = jnp.where(grid_mass_stack > 1e-6, node_p_num / safe_grid_mass, 0.0)
+
+    # 4. G2P: Gather smoothed pressure back to particles
+    p_smoothed = (
+        jnp.zeros((stress_stack.shape[0],))
+        .at[intr_cache.point_ids]
+        .add(intr_cache.shape_vals * grid_p_avg.at[intr_cache.node_hashes].get())
+    )
+
+    # 5. Correct the Stress Tensor (Remove noisy p, add smoothed p)
+    # sigma_new = s + p_smoothed * I = (sigma - p_noisy * I) + p_smoothed * I
+    p_diff = p_noisy - p_smoothed
+    correction = -p_diff[:, None, None] * jnp.eye(3)
+
     return stress_stack + correction
+
 
 class USLSolverState(BaseSolverState):
     """State class for USL Solver. Currently empty for type consistency."""
@@ -119,8 +198,6 @@ class USLSolver(BaseSolver):
     active_p_ids: Tuple[int, ...] = eqx.field(static=True)
     active_g_ids: Tuple[int, ...] = eqx.field(static=True)
 
-    cpic_sharpness: float = eqx.field(static=True, default=10.0)
-
     def __init__(
         self,
         *,
@@ -130,7 +207,6 @@ class USLSolver(BaseSolver):
         forces: Optional[Tuple[Force, ...]] = (),
         sdf_logics: Optional[Tuple[SDFObjectBase, ...]] = (),
         alpha=0.99,
-        cpic_sharpness: float = 10.0,
     ):
         self.constitutive_laws = constitutive_laws
         self.couplings = couplings
@@ -139,7 +215,6 @@ class USLSolver(BaseSolver):
         self.grid_domains = grid_domains
         self.alpha = alpha
 
-        self.cpic_sharpness = cpic_sharpness
         p_set = sorted(list(set(c.p_idx for c in couplings)))
         g_set = sorted(list(set(c.g_idx for c in couplings)))
 
@@ -180,31 +255,12 @@ class USLSolver(BaseSolver):
             world, mechanics, sim_cache, dt, time
         )
 
-        # precompute SDF geometries, to avoid redudant computations
-        # especially for AD
-        # note that we also return the union of all SDF
-        # to use for CPIC-style correction
-        sim_cache, grid_union_masks = self._get_nodes_sdfs(world, sim_cache, dt, time)
-        sim_cache, mp_union_masks = self._get_particle_sdfs(world, sim_cache, dt, time)
-        sim_cache, mid_point_masks = self._get_mid_point_sdfs(
-            world, sim_cache, dt, time
-        )
-
-        # combine logics to correct connectivity
-        sim_cache = self._sdf_correction_connectivity(
-            world,
-            sim_cache,
-            grid_union_masks,
-            mp_union_masks,
-            mid_point_masks,
-            dt,
-            time,
-        )
-
         # Particle to Grid Transfer
         world, mechanics, sim_cache = self._p2g(world, mechanics, sim_cache, dt, time)
 
-        # # Integrate grid forces
+        sim_cache, grid_union_masks = self._get_nodes_sdfs(world, sim_cache, dt, time)
+
+        # Integrate grid forces
         world, mechanics, sim_cache = self._integrate_grid(
             world, mechanics, sim_cache, dt, time
         )
@@ -216,6 +272,23 @@ class USLSolver(BaseSolver):
         world, mechanics, sim_cache = self._constitutive_update(
             world, mechanics, sim_cache, dt, time
         )
+
+        # world, mechanics, sim_cache = self._delta_correction(
+        #     world, mechanics, sim_cache, dt, time
+        # )
+        sim_cache, mp_union_masks = self._get_particle_sdfs(world, sim_cache, dt, time)
+
+        for force in self.forces:
+            world, mechanics, sim_cache = force.apply_particle_constraints(
+                world,
+                mechanics,
+                sim_cache,
+                self.sdf_logics,
+                self.couplings,
+                self.grid_domains,
+                dt,
+                time,
+            )
 
         time = time + dt
 
@@ -238,7 +311,6 @@ class USLSolver(BaseSolver):
 
         new_sdf_states = []
         for i, sdf_logic in enumerate(self.sdf_logics):
-
             sdf_state = sdf_logic.update_kinematics(world.sdfs[i], dt)
             new_sdf_states.append(sdf_state)
 
@@ -273,7 +345,6 @@ class USLSolver(BaseSolver):
         # Compute connectivity of material points to grid nodes, node hashes, shape functions etc.
 
         for c in self.couplings:
-
             sim_cache.interactions[(c.p_idx, c.g_idx)] = c.shape_map.compute(
                 world.material_points[c.p_idx].position_stack,
                 origin=self.grid_domains[c.g_idx].origin,
@@ -295,10 +366,7 @@ class USLSolver(BaseSolver):
             for s_idx, sdf_logic in enumerate(self.sdf_logics):
                 sdf_state = world.sdfs[s_idx]
 
-                dists = (
-                    sdf_logic.get_signed_distance_stack(sdf_state, node_pos)
-                    - domain.cell_size * 1.0
-                )
+                dists = sdf_logic.get_signed_distance_stack(sdf_state, node_pos)
                 normals = sdf_logic.get_normal_stack(sdf_state, node_pos)
                 wall_vels = sdf_logic.get_velocity_stack(sdf_state, node_pos, dt)
                 friction = sdf_logic.get_surface_friction_stack(sdf_state, node_pos)
@@ -307,10 +375,6 @@ class USLSolver(BaseSolver):
                     dists=dists, normals=normals, wall_vels=wall_vels, friction=friction
                 )
 
-                # C. Accumulate Union (For CPIC)
-                # is_in = jax.nn.sigmoid(-dists * self.sdf_mp_sharpness).squeeze()
-                # is_in = jax.nn.sigmoid(-dists * sharpness).squeeze()
-                # epsilon = domain.cell_size * 0.25
                 is_in = (dists <= 0.0).astype(jnp.float32)
                 union_mask = jnp.maximum(union_mask, is_in)
 
@@ -327,9 +391,8 @@ class USLSolver(BaseSolver):
             domain = self.grid_domains[g_idx]
 
             union_mask = jnp.zeros(mp_state.num_points)
-            sharpness = self.cpic_sharpness/ domain.cell_size
-            for p_idx, mp_state in enumerate(world.material_points):
 
+            for p_idx, mp_state in enumerate(world.material_points):
                 for s_idx, sdf_logic in enumerate(self.sdf_logics):
                     sdf_state = world.sdfs[s_idx]
 
@@ -337,7 +400,9 @@ class USLSolver(BaseSolver):
                         sdf_state, mp_state.position_stack
                     )
 
-                    normals = sdf_logic.get_normal_stack(sdf_state, mp_state.position_stack)
+                    normals = sdf_logic.get_normal_stack(
+                        sdf_state, mp_state.position_stack
+                    )
                     wall_vels = sdf_logic.get_velocity_stack(
                         sdf_state, mp_state.position_stack, dt
                     )
@@ -352,181 +417,12 @@ class USLSolver(BaseSolver):
                         friction=frictions,
                     )
 
-                    # C. Accumulate Union (For CPIC)
-                    # is_in = jax.nn.sigmoid(-dists * self.sdf_mp_sharpness)
-                    # is_in = (dists <= 0.0).astype(jnp.float32)
-                    # is_in = jax.nn.sigmoid(-dists *sharpness).squeeze()
                     is_in = (dists <= 0.0).astype(jnp.float32)
                     union_mask = jnp.maximum(union_mask, is_in)
 
                 mp_union_masks[p_idx] = union_mask
 
         return sim_cache, mp_union_masks
-
-    def _get_mid_point_sdfs(self, world, sim_cache, dt, time):
-        """
-        Computes Union Masks for Midpoints.
-        Returns: sim_cache, midpoint_masks (Dict[(p_idx, g_idx), Array])
-        """
-        midpoint_masks = {}
-
-        for c in self.couplings:
-
-            intr_cache = sim_cache.interactions[(c.p_idx, c.g_idx)]
-            mp_state = world.material_points[c.p_idx]
-            grid_domain = self.grid_domains[c.g_idx]
-
-            # 1. Reconstruct Positions
-            node_multi_index = jnp.unravel_index(
-                intr_cache.node_hashes, grid_domain.grid_size
-            )
-            indices_stacked = jnp.stack(node_multi_index, axis=-1)
-            node_pos_batch = (
-                jnp.array(grid_domain.origin) + indices_stacked * grid_domain.cell_size
-            )
-            flat_node_pos = node_pos_batch.reshape(-1, grid_domain.dim)
-
-            p_pos_expanded = mp_state.position_stack.at[intr_cache.point_ids].get()
-
-            # 2. Compute Midpoints
-            midpoint_pos_stack = 0.5 * (flat_node_pos + p_pos_expanded)
-
-            # 3. Accumulate Union
-            # We don't store specific geometry for midpoints, just the mask
-            mid_in_mask_flat = jnp.zeros((intr_cache.num_interactions,))
-
-            for s_idx, sdf_logic in enumerate(self.sdf_logics):
-                sdf_state = world.sdfs[s_idx]
-
-                d_mid = sdf_logic.get_signed_distance_stack(
-                    sdf_state, midpoint_pos_stack
-                )
-                # is_in = jax.nn.sigmoid(-d_mid * self.cpic_sharpness).squeeze()
-                is_in = (d_mid <= 0.0).astype(jnp.float32)
-                mid_in_mask_flat = jnp.maximum(mid_in_mask_flat, is_in)
-
-            midpoint_masks[(c.p_idx, c.g_idx)] = mid_in_mask_flat
-
-        return sim_cache, midpoint_masks
-
-    # def _sdf_correction_connectivity(
-    #     self,
-    #     world,
-    #     sim_cache,
-    #     grid_union_masks,
-    #     mp_union_masks,
-    #     midpoint_masks,
-    #     dt,
-    #     time,
-    # ):
-    #     """
-    #     CPIC-style correction of shape functions based on SDF objects.
-
-    #     """
-    #     if len(self.sdf_logics) == 0:
-    #         return sim_cache
-
-    #     for c in self.couplings:
-    #         intr_cache = sim_cache.interactions[(c.p_idx, c.g_idx)]
-    #         mp_state = world.material_points[c.p_idx]
-    #         grid_domain = self.grid_domains[c.g_idx]
-
-    #         # We act on the shape (N, stencil size e.g., 27 for quadratic 3D)
-    #         # num_interactions
-    #         stencil_size = intr_cache.shape_vals.size // mp_state.num_points
-    #         point_interaction_shape = (mp_state.num_points, stencil_size)
-
-    #         # is particle inside any SDF?
-    #         mp_is_in = mp_union_masks[c.p_idx]
-    #         mp_is_out = 1.0 - mp_is_in
-
-    #         # is node inside any SDF?
-    #         node_is_in_flat = grid_union_masks[c.g_idx]
-    #         intr_node_is_in = node_is_in_flat.at[intr_cache.node_hashes].get()
-    #         intr_node_is_in = intr_node_is_in.reshape(point_interaction_shape)
-
-    #         # is any mid point inside any SDF?
-    #         mid_in_mask_flat = midpoint_masks[(c.p_idx, c.g_idx)]
-    #         mid_in_mask = mid_in_mask_flat.reshape(point_interaction_shape)
-
-    #         # we block the interaction if node OR midpoint is inside
-    #         path_blocked = jnp.maximum(intr_node_is_in, mid_in_mask)
-
-    #         # interaction is incompatible if particle is outside and path is blocked
-    #         incompatible = mp_is_out[:, None] * path_blocked
-
-    #         compatible_mask = (1.0 - incompatible).reshape(-1)
-
-    #         new_interactions = sim_cache.interactions.copy()
-
-    #         new_interactions[(c.p_idx, c.g_idx)] = eqx.tree_at(
-    #             lambda i: i.cpic_mask, intr_cache, compatible_mask
-    #         )
-    #         # for debug
-    #         # new_interactions[(c.p_idx, c.g_idx)] = eqx.tree_at(
-    #         #     lambda i: i.cpic_mask, intr_cache, jnp.ones_like(compatible_mask)
-    #         # )
-    #         sim_cache = eqx.tree_at(
-    #             lambda s: s.interactions, sim_cache, new_interactions
-    #         )
-    #     return sim_cache
-
-    def _sdf_correction_connectivity(
-            self,
-            world,
-            sim_cache,
-            grid_union_masks,
-            mp_union_masks,
-            midpoint_masks,
-            dt,
-            time,
-        ):
-            """
-            CPIC-style correction of shape functions based on SDF objects.
-            Midpoint check is temporarily disabled for debugging.
-            """
-            if len(self.sdf_logics) == 0:
-                return sim_cache
-
-            for c in self.couplings:
-                intr_cache = sim_cache.interactions[(c.p_idx, c.g_idx)]
-                mp_state = world.material_points[c.p_idx]
-                grid_domain = self.grid_domains[c.g_idx]
-
-                stencil_size = intr_cache.shape_vals.size // mp_state.num_points
-                point_interaction_shape = (mp_state.num_points, stencil_size)
-
-                # 1. Particle state
-                mp_is_in = mp_union_masks[c.p_idx]
-                mp_is_out = 1.0 - mp_is_in
-
-                # 2. Node state
-                node_is_in_flat = grid_union_masks[c.g_idx]
-                intr_node_is_in = node_is_in_flat.at[intr_cache.node_hashes].get()
-                intr_node_is_in = intr_node_is_in.reshape(point_interaction_shape)
-
-                # 3. Path blockage (DISABLE MIDPOINT HERE)
-                # path_blocked = jnp.maximum(intr_node_is_in, mid_in_mask) # Original
-                path_blocked = intr_node_is_in # Temporary: only care if node is inside
-
-                # 4. Compute Compatibility
-                # interaction is incompatible if particle is outside and the node is inside
-                incompatible = mp_is_out[:, None] * path_blocked
-                compatible_mask = (1.0 - incompatible).reshape(-1)
-
-                # 5. Update Cache
-                new_interactions = sim_cache.interactions.copy()
-                new_interactions[(c.p_idx, c.g_idx)] = eqx.tree_at(
-                    lambda i: i.cpic_mask, intr_cache, compatible_mask
-                )
-                new_interactions[(c.p_idx, c.g_idx)] = eqx.tree_at(
-                    lambda i: i.cpic_mask, intr_cache, jnp.ones_like(compatible_mask)
-                )
-
-                sim_cache = eqx.tree_at(
-                    lambda s: s.interactions, sim_cache, new_interactions
-                )
-            return sim_cache
 
     def _p2g(self, world, mechanics, sim_cache, dt, time):
 
@@ -562,28 +458,27 @@ class USLSolver(BaseSolver):
                 intr_cache.point_ids
             ].get()
             # intr_volume_stack = mp_state.volume_stack.at[intr_cache.point_ids].get()
-            
-            intr_volume0_stack = mp_state.volume0_stack.at[intr_cache.point_ids].get() 
+
+            intr_volume_ref_stack = mp_state.volume_ref_stack.at[
+                intr_cache.point_ids
+            ].get()
 
             intr_ext_forces_stack = mp_state.force_stack.at[intr_cache.point_ids].get()
             intr_stress_stack = mp_state.stress_stack.at[intr_cache.point_ids].get()
 
-            # TODO can be used to sanitize the simulation
+            # TODO_CODE_CLEANUP can be used to sanitize the simulation
             # valid_mask = jnp.all(jnp.isfinite(intr_velocities_stack), axis=1) & jnp.all(
             #     jnp.isfinite(intr_stress_stack), axis=(1, 2)
             # )
 
-            # Apply CPIC mask to shape functions
-            effective_shape_vals = intr_cache.shape_vals * intr_cache.cpic_mask
-
             # Compute weighted momentum and mass contributions
-            weighted_mass_stack = effective_shape_vals * intr_masses_stack
+            weighted_mass_stack = intr_cache.shape_vals * intr_masses_stack
             weighted_moment_stack = weighted_mass_stack[:, None] * intr_velocities_stack
 
             # Compute forces contributions
             # External forces
             weighted_ext_force_stack = (
-                effective_shape_vals[:, None] * intr_ext_forces_stack
+                intr_cache.shape_vals[:, None] * intr_ext_forces_stack
             )
             # Internal forces
             intern_force_term_stack = (
@@ -592,12 +487,9 @@ class USLSolver(BaseSolver):
             intern_force_term_stack = intern_force_term_stack[:, : grid_cache.dim]
 
             # compression positive for forces
-            # weighted_intern_force_stack = (
-            #     1.0 * intr_volume_stack[:, None] * intern_force_term_stack
-            # ) * intr_cache.cpic_mask[:, None]
             weighted_intern_force_stack = (
-                1.0 * intr_volume0_stack[:, None] * intern_force_term_stack
-            ) * intr_cache.cpic_mask[:, None]
+                1.0 * intr_volume_ref_stack[:, None] * intern_force_term_stack
+            )
 
             # --- Scatter to grid ---
             grid_mass_stack = grid_cache.mass_stack.at[intr_cache.node_hashes].add(
@@ -607,10 +499,8 @@ class USLSolver(BaseSolver):
                 weighted_moment_stack
             )
 
-            grid_force_stack = (
-                jnp.zeros_like(grid_cache.moment_stack)
-                .at[intr_cache.node_hashes]
-                .add(weighted_intern_force_stack + weighted_ext_force_stack)
+            grid_force_stack = grid_cache.force_stack.at[intr_cache.node_hashes].add(
+                weighted_intern_force_stack + weighted_ext_force_stack
             )
 
             grids[c.g_idx] = eqx.tree_at(
@@ -723,54 +613,6 @@ class USLSolver(BaseSolver):
             # Get new velocity from grid
             intr_vels_nt = jnp.where(mask, intr_momement_nt_stack / safe_masses, 0.0)
 
-            # --------- cpic-----------
-            #  ghost velocity correction
-            num_sdfs = len(self.sdf_logics)
-            if num_sdfs > 0:
-
-                # Find Closest SDF for each Particle (Particle Space)
-                dists_stack = jnp.stack(
-                    [
-                        sim_cache.mp_geoms[(c.p_idx, s)].dists.squeeze()
-                        for s in range(num_sdfs)
-                    ]
-                )
-                norms_stack = jnp.stack(
-                    [sim_cache.mp_geoms[(c.p_idx, s)].normals for s in range(num_sdfs)]
-                )
-                vels_stack = jnp.stack(
-                    [
-                        sim_cache.mp_geoms[(c.p_idx, s)].wall_vels
-                        for s in range(num_sdfs)
-                    ]
-                )
-
-                closest_idx = jnp.argmin(dists_stack, axis=0, keepdims=True)
-
-                p_normal_best = jnp.take_along_axis(
-                    norms_stack, closest_idx[..., None], axis=0
-                ).squeeze(0)
-                p_wall_vel_best = jnp.take_along_axis(
-                    vels_stack, closest_idx[..., None], axis=0
-                ).squeeze(0)
-
-                v_rel = mp_state.velocity_stack - p_wall_vel_best
-
-                v_dot_n = jnp.einsum("ij,ij->i", v_rel, p_normal_best)[:, None]
-
-                v_rel_slip = v_rel - jnp.minimum(0.0, v_dot_n) * p_normal_best
-                v_ghost_p = p_wall_vel_best + v_rel_slip
-
-                v_ghost_intr = v_ghost_p.at[intr_cache.point_ids].get()
-
-                cpic_mask = intr_cache.cpic_mask[:, None]
-
-                intr_vels = intr_vels * cpic_mask + v_ghost_intr * (1.0 - cpic_mask)
-                intr_vels_nt = intr_vels_nt * cpic_mask + v_ghost_intr * (
-                    1.0 - cpic_mask
-                )
-            # end cpic
-
             # Get weighted velocity, and velocity difference from grid
             intr_delta_vels = intr_vels_nt - intr_vels
             weighted_delta_vels = intr_cache.shape_vals[:, None] * intr_delta_vels
@@ -781,13 +623,11 @@ class USLSolver(BaseSolver):
             padding = (0, 3 - grid_cache.dim)
             intr_vels_nt_3d = jnp.pad(intr_vels_nt, ((0, 0), padding))
 
-            # Outer product to find velocity gradients (n_intr, 3, 3)
-            # As L_ij = v_i * grad_j
-            # compression positive convention for L,
-            weighted_L = jnp.einsum(
-                "ij,ik->ijk", intr_cache.shape_grads, -intr_vels_nt_3d
+            # Compression-positive velocity gradient:
+            # L_ij = -sum_I v_Ii * dN_I/dx_j
+            weighted_L = -jnp.einsum(
+                "ni,nj->nij", intr_vels_nt_3d, intr_cache.shape_grads
             )
-
 
             # Particle velocity differences on grid
             p_delta_vel = (
@@ -815,7 +655,6 @@ class USLSolver(BaseSolver):
                 mp_state.velocity_stack + p_delta_vel
             )
             p_position_next = mp_state.position_stack + p_vel_nt * dt
-
             # Update deformation Gradient and volume
             I = jnp.eye(3)
             if grid_cache.dim == 2:
@@ -824,9 +663,14 @@ class USLSolver(BaseSolver):
             # compression positive
             F_inc = I - p_L * dt
 
-            
             if grid_cache.dim == 2:
-                p_F_next = p_F_next.at[:, 2, 2].set(1.0)
+                F_inc = F_inc.at[:, 2, 2].set(1.0)
+
+            # optionally store deformation gradient if tracked
+            if mp_state.F_stack is not None:
+                F_stack = jnp.einsum("ijk,ikl->ijl", F_inc, mp_state.F_stack)
+            else:
+                F_stack = None
 
             J_inc = jnp.linalg.det(F_inc)
             p_volume_next = mp_state.volume_stack * J_inc
@@ -835,18 +679,18 @@ class USLSolver(BaseSolver):
                     s.velocity_stack,
                     s.position_stack,
                     s.volume_stack,
-                    s.F_inc_stack
+                    s.F_inc_stack,
+                    s.F_stack,
                 ),
                 mp_state,
-                (p_velocity_next, p_position_next, p_volume_next, F_inc),
+                (p_velocity_next, p_position_next, p_volume_next, F_inc, F_stack),
             )
             mp_states[c.p_idx] = mp_state
-
-        world = eqx.tree_at(
-            lambda w: (w.material_points,),
-            world,
-            (tuple(mp_states),),
-        )
+            world = eqx.tree_at(
+                lambda w: (w.material_points,),
+                world,
+                (tuple(mp_states),),
+            )
 
         return world, mechanics, sim_cache
 
@@ -860,7 +704,7 @@ class USLSolver(BaseSolver):
 
             mp_state = mp_states[c.p_idx]
             constitutive_law_state = constitutive_law_states[c.c_idx]
-        
+
             # Update material point, and internal variables via constitutive law
             mp_state, constitutive_law_state = self.constitutive_laws[c.c_idx].update(
                 mp_state,
@@ -868,23 +712,19 @@ class USLSolver(BaseSolver):
                 dt,
             )
 
-                
-            grid_cache = sim_cache.grids[c.g_idx]
-            intr_cache = sim_cache.interactions[(c.p_idx, c.g_idx)]
-                    
+            # grid_cache = sim_cache.grids[c.g_idx]
+            # intr_cache = sim_cache.interactions[(c.p_idx, c.g_idx)]
+            #
             # smoothed_stress = apply_nodal_pressure_smoothing(
             #     stress_stack=mp_state.stress_stack,
             #     mp_state=mp_state,
             #     intr_cache=intr_cache,
             #     grid_mass_stack=grid_cache.mass_stack,
             #     num_grid_nodes=grid_cache.mass_stack.shape[0],
-            #     dim=grid_cache.dim
+            #     dim=grid_cache.dim,
             # )
-            # mp_state = eqx.tree_at(
-            #     lambda s: s.stress_stack, mp_state, smoothed_stress
-            # )
-
-   
+            #
+            # mp_state = eqx.tree_at(lambda s: s.stress_stack, mp_state, smoothed_stress)
 
             mp_states[c.p_idx] = mp_state
             constitutive_law_states[c.c_idx] = constitutive_law_state
@@ -894,5 +734,49 @@ class USLSolver(BaseSolver):
             lambda m: (m.constitutive_laws,),
             mechanics,
             (tuple(constitutive_law_states),),
+        )
+        return world, mechanics, sim_cache
+
+    def _delta_correction(self, world, mechanics, sim_cache, dt, time):
+        """Applies delta-correction particle shifting and updates connectivity."""
+        mp_states = list(world.material_points)
+
+        for c in self.couplings:
+            if c.skip_mpm_logic:
+                continue
+
+            mp_state = mp_states[c.p_idx]
+            domain = self.grid_domains[c.g_idx]
+
+            intr_cache = c.shape_map.compute(
+                mp_state.position_stack,
+                origin=domain.origin,
+                grid_size=domain.grid_size,
+                inv_cell_size=domain._inv_cell_size,
+            )
+
+            # 1. Compute shifted particle positions from the post-G2P mapping
+            new_positions, _ = apply_delta_correction(mp_state, intr_cache, domain)
+
+            # 2. Update particle positions in state
+            mp_state = eqx.tree_at(
+                lambda s: s.position_stack,
+                mp_state,
+                new_positions,
+            )
+            mp_states[c.p_idx] = mp_state
+
+            # 3. Recompute shape function connectivity for the shifted positions
+            sim_cache.interactions[(c.p_idx, c.g_idx)] = c.shape_map.compute(
+                new_positions,
+                origin=domain.origin,
+                grid_size=domain.grid_size,
+                inv_cell_size=domain._inv_cell_size,
+            )
+
+        world = eqx.tree_at(
+            lambda w: w.material_points,
+            world,
+            tuple(mp_states),
         )
         return world, mechanics, sim_cache

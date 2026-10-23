@@ -409,7 +409,7 @@ class USLIncompressibleAFLIP(USLAFLIP):
             .add(1)
             > 0
         )
-        density = jnp.sum(mp.mass_stack) / jnp.sum(mp.volume0_stack)
+        density = jnp.sum(mp.mass_stack) / jnp.sum(mp.volume_ref_stack)
         inverse_density_blocks = self._inverse_density_blocks(grid, sim_cache, density)
         velocity, cell_pressure, _ = self._project_velocity(
             grid, active_cells, inverse_density_blocks, dt
@@ -464,7 +464,7 @@ class USLIncompressibleAFLIP(USLAFLIP):
         mp_states[coupling.p_idx] = eqx.tree_at(
             lambda value: (value.L_stack, value.F_stack, value.volume_stack),
             mp,
-            (L_isochoric, F_isochoric, mp.volume0_stack),
+            (L_isochoric, F_isochoric, mp.volume_ref_stack),
         )
         world = eqx.tree_at(
             lambda value: value.material_points, world, tuple(mp_states)

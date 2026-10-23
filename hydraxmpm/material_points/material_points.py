@@ -130,7 +130,7 @@ class MaterialPointState(BaseMaterialPointState):
          force_stack: External force vectors.
          mass_stack: material point masses, assumed to remain constant throughout the simulation.
          volume_stack: Current particle volumes.
-         volume0_stack: Initial particle volumes.
+         volume_ref_stack: Initial particle volumes.
          F_inc_stack: Deformation gradient increment.
          stress_stack: Cauchy stress tensors.
          F_stack: Deformation gradient tensors.
@@ -143,22 +143,21 @@ class MaterialPointState(BaseMaterialPointState):
 
     force_stack: Float[Array, "num_points dim"]
     volume_stack: Float[Array, "num_points"]
-    volume0_stack: Float[Array, "num_points"]
+    volume_ref_stack: Float[Array, "num_points"]
     stress_stack: Float[Array, "num_points 3 3"]
     F_inc_stack: Float[Array, "num_points 3 3"]
-    F_stack: Optional[Float[Array, "num_points 3 3"]] 
+    F_stack: Optional[Float[Array, "num_points 3 3"]]
 
     @classmethod
     def create(
         cls,
         *,
+        volume_stack: Float[Array, "num_points"],
+        volume_ref_stack: Float[Array, "num_points"],
+        mass_stack: Float[Array, "num_points"],
         position_stack: Optional[Float[Array, "num_points dim"]] = None,
         velocity_stack: Optional[Float[Array, "num_points dim"]] = None,
         force_stack: Optional[Float[Array, "num_points dim"]] = None,
-        mass_stack: Optional[Float[Array, "num_points"]] = None,
-        volume_stack: Optional[Float[Array, "num_points"]] = None,
-        volume0_stack: Optional[Float[Array, "num_points"]] = None,
-        density0_stack: Optional[Float[Array, "num_points"]] = None,
         F_inc_stack: Optional[Float[Array, "num_points 3 3"]] = None,
         stress_stack: Optional[Float[Array, "num_points 3 3"]] = None,
         F_stack: Optional[Float[Array, "num_points 3 3"]] = None,
@@ -197,27 +196,18 @@ class MaterialPointState(BaseMaterialPointState):
             F_stack if F_stack is not None else jnp.tile(jnp.eye(3), (num_points, 1, 1))
         )
 
-        # Default volume calculation if not provided.
-        # Assumes uniform distribution based on cell size and points per cell.
-        if volume_stack is None:
-            cell_size = kwargs.get("cell_size", 1.0)
-            points_per_cell = kwargs.get("ppc", 4.0)
-            default_volume = (cell_size**2) / points_per_cell
-            volume_stack = jnp.ones(num_points) * default_volume
+        #     cell_size = kwargs.get("cell_size", 1.0)
+        #     target_ppc = kwargs.get("ppc", 4.0)
+        #
+        #     pts_per_dim = int(jnp.ceil(target_ppc ** (1.0 / dim)))
+        #     actual_ppc = pts_per_dim**dim
+        #
+        #     cell_volume = float(cell_size) ** dim
+        #     default_volume = cell_volume / actual_ppc
+        #     volume_ref_stack = jnp.ones(num_points) * default_volume
+        #
 
-        # Default mass calculation if not provided, using density
-        if mass_stack is None:
-            density_stack = kwargs.get("density_stack", jnp.full((num_points,), 1000.0))
-            mass_stack = volume_stack * density_stack
-
-        if density0_stack is None:
-            volume0_stack = volume0_stack if volume0_stack is not None else volume_stack
-        else:
-            volume0_stack = mass_stack / density0_stack    
-        
-        if store_F:
-            F_stack = F_stack
-        else:
+        if not store_F:
             F_stack = None
 
         return cls(
@@ -226,7 +216,7 @@ class MaterialPointState(BaseMaterialPointState):
             force_stack=force_stack,
             mass_stack=mass_stack,
             volume_stack=volume_stack,
-            volume0_stack=volume0_stack,
+            volume_ref_stack=volume_ref_stack,
             F_inc_stack=F_inc_stack,
             stress_stack=stress_stack,
             F_stack=F_stack,
@@ -238,9 +228,9 @@ class MaterialPointState(BaseMaterialPointState):
         return self.mass_stack / (self.volume_stack + 1e-16)
 
     @property
-    def density0_stack(self):
+    def density_ref_stack(self):
         """Get density of material points at zero strain."""
-        return self.mass_stack / (self.volume0_stack + 1e-16)
+        return self.mass_stack / (self.volume_ref_stack + 1e-16)
 
     @property
     def pressure_stack(self):

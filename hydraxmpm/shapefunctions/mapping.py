@@ -89,7 +89,6 @@ class InteractionCache(eqx.Module):
         return self.node_hashes.shape[0]
 
 
-
 class ShapeFunctionMapping(eqx.Module):
     """
     Stateless logic operator for mapping particles to grid, and back.
@@ -129,7 +128,6 @@ class ShapeFunctionMapping(eqx.Module):
                 "periodic_axes must have one boolean entry per mapping dimension"
             )
 
-
         window_1d = kernels[self.shapefunction][1]
 
         # build stencil n-dimensional stencil offsets
@@ -137,7 +135,6 @@ class ShapeFunctionMapping(eqx.Module):
 
         # set data fields for stencils
         self._stencil_offsets = jnp.stack(mesh, axis=-1).reshape(-1, dim)
-
 
     def compute(
         self,
@@ -158,7 +155,6 @@ class ShapeFunctionMapping(eqx.Module):
 
         num_interactions = num_points * window_size
 
-
         # 1. Generate Indices (Fast integer math)
         flat_indices = jnp.arange(num_interactions)
         point_ids = (flat_indices // window_size).astype(jnp.uint32)
@@ -166,7 +162,6 @@ class ShapeFunctionMapping(eqx.Module):
 
         # Quadratic splines require a -0.5 cell shift to align the 3-node stencil
         needs_shift = self.shapefunction == "quadratic"
-
 
         def compute_single_interaction(p_id, s_id):
 
@@ -184,8 +179,6 @@ class ShapeFunctionMapping(eqx.Module):
                 base_id_float = jnp.floor(base_pos - 0.5)
             else:
                 base_id_float = jnp.floor(base_pos)
-
-
 
             # compute node index
             node_idx_unwrapped = base_id_float.astype(jnp.int32) + offset
@@ -216,7 +209,7 @@ class ShapeFunctionMapping(eqx.Module):
             # while hashing periodic images onto the same physical node.
             dist_vec = base_pos - node_idx_unwrapped
 
-            # TODO interaction type, for closed nodes in cubic splines?
+            # TODO_CODE_CLEANUP interaction type, for closed nodes in cubic splines?
             val, grad = self._shapefunction_call(
                 dist_vec, inv_cell_size, self.dim, self._padding, intr_node_type=0
             )
@@ -228,7 +221,7 @@ class ShapeFunctionMapping(eqx.Module):
             # pad gradients/dist to 3D if needed, in case of 2D simulation
             if self.dim == 2:
                 # grad is padded inside _shapefunction_call
-                # TODO move outside?
+                # TODO_CODE_CLEANUP move outside?
                 dist_vec = jnp.concatenate([dist_vec, jnp.array([0.0])])
 
             return node_hash, val, grad, dist_vec
@@ -243,7 +236,7 @@ class ShapeFunctionMapping(eqx.Module):
             shape_vals=vals,
             shape_grads=grads,
             rel_dist=dists,
-            cpic_mask=jnp.ones((num_interactions,)), # Default mask
+            cpic_mask=jnp.ones((num_interactions,)),  # Default mask
             point_ids=point_ids,
             stencil_ids=stencil_ids,
             # _stencil_offsets=self._stencil_offsets # this needed later?

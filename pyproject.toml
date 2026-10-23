@@ -93,8 +93,17 @@ ignore = [
     "N806", # argument name should be lowercase
     "N803", # argument name should be lowercase
     "F811", # redefinition (e.g., constitutive_law: ConstitutiveLaw)
+    "F821",  # Undefined name
 ]
 fixable = ["I001", "F401"]
+
+
+[tool.pyright]
+# Turn off undefined variable warnings from jaxtyping dimension names
+reportUndefinedVariable = "none"
+
+# Turn off type parameter / general type issue warnings for jaxtyping shapes
+reportGeneralTypeIssues = "none"
 
 
 [tool.pytest.ini_options]

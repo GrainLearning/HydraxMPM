@@ -99,7 +99,6 @@ class SDFCollider(Force):
     # margin of safety distance
     gap: float = eqx.field(static=True)
 
-
     base_friction: float = eqx.field(static=True, default=1.0)
 
     def __init__(
@@ -108,8 +107,6 @@ class SDFCollider(Force):
         g_idx_list: list[int] = None,
         gap: float = 1e-4,
         friction: float = 1.0,
-
-
     ):
         """Initialize the SDFCollider with the given parameters."""
         if g_idx_list is None:
@@ -140,7 +137,6 @@ class SDFCollider(Force):
         sdf_state = list(world.sdfs)[self.sdf_idx]
 
         for g_idx in self.g_idx_list:
-
             grid_domain = grid_domains[g_idx]
             grid_cache = grid_caches[g_idx]
 
@@ -189,6 +185,59 @@ class SDFCollider(Force):
             lambda s: (s.grids,),
             sim_cache,
             (tuple(grid_caches),),
+        )
+
+        return world, mechanics, sim_cache
+
+    def apply_particle_constraints(
+        self,
+        world,
+        mechanics,
+        sim_cache,
+        sdf_logics,
+        couplings,
+        grid_domains,
+        dt,
+        time,
+    ):
+        if self.sdf_idx == -1:
+            return world, mechanics, sim_cache
+
+        mp_states = list(world.material_points)
+
+        active_p_ids = {
+            coupling.p_idx
+            for coupling in couplings
+            if not coupling.skip_mpm_logic and coupling.g_idx in self.g_idx_list
+        }
+
+        for p_idx in active_p_ids:
+            mp_state = mp_states[p_idx]
+
+            particle_geom = sim_cache.mp_geoms[(p_idx, self.sdf_idx)]
+
+            distances = particle_geom.dists
+            normals = particle_geom.normals
+
+            correction_distance = jnp.maximum(
+                self.gap - distances,
+                0.0,
+            )
+
+            corrected_positions = (
+                mp_state.position_stack + correction_distance[:, None] * normals
+            )
+
+            mp_states[p_idx] = eqx.tree_at(
+                lambda state: state.position_stack,
+                mp_state,
+                corrected_positions,
+            )
+
+        world = eqx.tree_at(
+            lambda state: state.material_points,
+            world,
+            tuple(mp_states),
         )
 
         return world, mechanics, sim_cache

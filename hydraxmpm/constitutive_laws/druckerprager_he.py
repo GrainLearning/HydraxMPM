@@ -63,7 +63,7 @@ class DruckerPragerHE(ConstitutiveLaw):
         K: float | Float[Array, ""],
         nu: float | Float[Array, ""],
         M_csl: float | Float[Array, ""],
-        rho_p: float | Float[Array, ""] = 2000.0,
+        rho_p: float | Float[Array, ""] = 1.0,
         debug_convergence: bool = False,
     ):
         self.K = K
@@ -74,22 +74,20 @@ class DruckerPragerHE(ConstitutiveLaw):
         self.rho_p = rho_p
 
         self.debug_convergence = debug_convergence
-    
-    def give_v_0_stack(self, density0_stack):
-        """Calculate reference specific volume v_0 = rho_p / rho_0."""
-        return self.rho_p / density0_stack
+
+    def give_v_ref_stack(self, density_ref_stack):
+        """Calculate reference specific volume v_ref = rho_p / rho_ref."""
+        return self.rho_p / density_ref_stack
 
     def give_density_stack(
         self,
         p_stack,
-        density0_stack,
+        density_ref_stack,
     ):
         """Get current density given current pressure and reference density."""
-        # Point-wise specific volume: v_0 = rho_p / rho_0
-        v_0 = self.rho_p / density0_stack
+        v_ref = self.rho_p / density_ref_stack
 
-        # Specific volume at current pressure: v = v_0 * exp(-p / K)
-        v = v_0 * jnp.exp(-p_stack / self.K)
+        v = v_ref * jnp.exp(-p_stack / self.K)
 
         return self.rho_p / v
 
@@ -114,7 +112,6 @@ class DruckerPragerHE(ConstitutiveLaw):
 
         convergence = None
         if self.debug_convergence:
-
             jacobians = jnp.zeros(
                 (
                     stress_stack.shape[0],
@@ -163,7 +160,7 @@ class DruckerPragerHE(ConstitutiveLaw):
             dt,
         )
 
-        new_mp = eqx.tree_at(lambda m: (m.stress_stack), mp_state, (new_stress))
+        new_mp = eqx.tree_at(lambda m: m.stress_stack, mp_state, (new_stress))
         new_law = eqx.tree_at(
             lambda l: (l.be_stack, l.convergence, l.eps_v_pradhana_stack),
             law_state,
@@ -187,12 +184,13 @@ class DruckerPragerHE(ConstitutiveLaw):
 
         # Predictor Kirchhoff Stress
         p_tr_raw = self.K * eps_e_v_tr
-        
+
         # p_tr = self.K * eps_e_v_tr
-        
+
         p_prad = self.K * eps_v_pradhana_prev
-        p_tr = p_tr_raw + p_prad
-        
+        # p_tr = p_tr_raw + p_prad
+        p_tr = p_tr_raw
+
         s_tr = 2.0 * self.G * eps_e_q_tr
 
         sqrt_J2_tr = jnp.sqrt(jnp.maximum(0.5 * jnp.sum(s_tr**2), 1e-12))
@@ -203,9 +201,10 @@ class DruckerPragerHE(ConstitutiveLaw):
 
         is_ep = yf > 0.0
         # is_tension = p_tr <= 1e-6
-        is_tension = p_tr <= (-cohesion + 1e-6)
+        is_tension = p_tr <= -cohesion
+
         def apex_projection():
- 
+
             p_target = cohesion
 
             eps_v_pred_next = (p_target - p_tr_raw) / self.K
@@ -218,8 +217,7 @@ class DruckerPragerHE(ConstitutiveLaw):
                     self.NUM_UNKNOWNS,
                 )
             return jnp.zeros((3, 3)), jnp.eye(3), eps_v_pred_next, convergence
-        
-        
+
         def elastic_update():
 
             stress_principal = s_tr + p_tr

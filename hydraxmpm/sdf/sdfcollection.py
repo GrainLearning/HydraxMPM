@@ -9,6 +9,7 @@ Explanation:
     - Inigo Quilez. "Distance Functions." https://iquilezles.org/
 
 """
+
 import equinox as eqx
 
 import jax.numpy as jnp
@@ -52,7 +53,7 @@ class BoxSDF(SDFObjectBase):
     def signed_distance_local(
         self, state: SDFObjectState, pos_local: Float[Array, "dim"]
     ) -> Float[Array, ""]:
-        
+
         d = jnp.abs(pos_local) - self.half_size
         d_vec = jnp.maximum(d, 0.0)
         outside = safe_norm(d_vec)
@@ -141,8 +142,8 @@ class CapsuleSDF(SDFObjectBase):
         # Distance is dist(p, segment) - radius
         # dist = p_local - closest_on_segment
         # dist_to_axis = jnp.sqrt(jnp.sum(vec_to_axis**2) + 1e-14)
-        
-        return safe_norm(vec_to_axis)- self.radius
+
+        return safe_norm(vec_to_axis) - self.radius
 
 
 class HollowCylinderSDF(SDFObjectBase):
@@ -161,7 +162,7 @@ class HollowCylinderSDF(SDFObjectBase):
     r_inner: float
     is_2d_ring: bool = eqx.field(static=True)
 
-    def __init__(self, outer_radius, inner_radius,height=1.0, is_2d_ring=True):
+    def __init__(self, outer_radius, inner_radius, height=1.0, is_2d_ring=True):
         self.height = height
         self.r_outer = outer_radius
         self.r_inner = inner_radius
@@ -522,7 +523,7 @@ class MaterialPointCloudSDF(SDFObjectBase):
 
         position_stack = mp_state.position_stack
         dim = position_stack.shape[1]
-        volumes = mp_state.volume0_stack
+        volumes = mp_state.volume_ref_stack
         if dim == 2:
             # 2D: Area = pi * r^2  ->  r = sqrt(Area / pi)
             radii_particles = jnp.sqrt(volumes / jnp.pi + 1e-12)
@@ -551,5 +552,3 @@ class MaterialPointCloudSDF(SDFObjectBase):
     ) -> Float[Array, "n dim"]:
         """Vectorized normals calculation."""
         return jax.vmap(self.get_normal, in_axes=(0, None))(pos_world_stack, mp_state)
-
-

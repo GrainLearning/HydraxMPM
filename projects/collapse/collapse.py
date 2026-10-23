@@ -132,9 +132,7 @@ def project_volume_fraction_field(
     solid_volume_stack = mp_state.mass_stack / GRAIN_DENSITY
     weights = solid_volume_stack / (cell_size**2)
 
-    return jnp.bincount(flat_idx, weights=weights, length=nx * ny).reshape(
-        ny, nx
-    ).T
+    return jnp.bincount(flat_idx, weights=weights, length=nx * ny).reshape(ny, nx).T
 
 
 def project_nodal_volume_fraction_field(
@@ -189,11 +187,7 @@ def compute_bulk_height_profile(
         raise ValueError("cell_size must be positive")
     if reference_solid_fraction <= 0.0:
         raise ValueError("reference_solid_fraction must be positive")
-    return (
-        cell_size
-        * jnp.sum(volume_fraction, axis=1)
-        / reference_solid_fraction
-    )
+    return cell_size * jnp.sum(volume_fraction, axis=1) / reference_solid_fraction
 
 
 def save_measure_bundle(
@@ -294,7 +288,7 @@ def simulate_collapse(
         mu_2=mu_2,
         c0=c0,
         mu_1_hat=0.0,
-        rho_0=SEPARATION_DENSITY_RATIO * BULK_DENSITY,
+        density_cutoff=SEPARATION_DENSITY_RATIO * BULK_DENSITY,
     )
     law_state = law.create_state(stress_stack=stress_stack)
 
@@ -393,7 +387,7 @@ def simulate_collapse(
 
 def run_sim() -> dict[str, Any]:
     """Run the interactive forward benchmark with visualization and bundle export."""
-    os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
+    # os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
     result = simulate_collapse(
         fric_angle=20.0,
         c0=150.0,

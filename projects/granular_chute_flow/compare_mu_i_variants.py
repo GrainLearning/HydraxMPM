@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parent
 COMPARISON_DIR = ROOT / "mu_i_variant_comparison"
 CASES = {
     "mu_i": {
-        "label": "MuI_LC",
+        "label": "MuIExplicit",
         "directory": ROOT / "mu_i",
         "steady_window": (3.0, 5.0),
     },

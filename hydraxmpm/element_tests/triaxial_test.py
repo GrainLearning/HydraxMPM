@@ -67,12 +67,10 @@ class TriaxialTest(eqx.Module):
 
                     tau = mp_out.stress_stack[0]
 
-
-                    J = mp_out.volume_stack[0] / (mp_out.volume0_stack[0] + 1e-12)
+                    J = mp_out.volume_stack[0] / (mp_out.volume_ref_stack[0] + 1e-12)
 
                     sigma = tau / J
-                    
-                    
+
                     sigma_xx = sigma[0, 0]
                     mean_pressure = jnp.trace(sigma) / 3.0
 
@@ -86,7 +84,6 @@ class TriaxialTest(eqx.Module):
                 def step_fn(carry, _):
                     x = carry
 
-  
                     R = residual(x)
                     J = jax.grad(residual)(x)
 
@@ -94,7 +91,6 @@ class TriaxialTest(eqx.Module):
 
                     # Damping (0.8 safe?... could be a parameter?)
                     x_new = x + 0.8 * dx
-
 
                     is_bad = jnp.any(jnp.isnan(x_new)) | jnp.any(jnp.isinf(x_new))
                     x_new = jnp.where(is_bad, x, x_new)
@@ -129,7 +125,6 @@ class TriaxialTest(eqx.Module):
 
             return (mp_next, law_next), (mp_next, law_next)  # carry, output
 
-
         # This runs 'stride' steps and returns the final state of that segment
         def static_run(carry, idx):
             if self.start_static:
@@ -153,7 +148,6 @@ class TriaxialTest(eqx.Module):
 
         num_snapshots = num_steps // self.stride
         reshaped_indices = all_indices.reshape((num_snapshots, self.stride))
-
 
         _, trajectory = jax.lax.scan(run_inner, (mp_init, law_init), reshaped_indices)
 

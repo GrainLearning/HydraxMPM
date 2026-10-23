@@ -36,7 +36,7 @@ kPa = 1_000
 ###########################################################################
 
 
-mcc = hdx.ModifiedCamClay(nu=0.3, M=0.9, lam=0.2, kap=0.05, N=2.0, p_ref=1000.0)
+mcc = hdx.ModifiedCamClay(nu=0.3, M=0.9, lam=0.2, kap=0.05, N=2.0, p_ref_modl=1000.0)
 
 
 p_stack = jnp.array([confine])  # kPa
@@ -81,7 +81,9 @@ mp_traj, law_traj = jitted_triax(mp_init=mp_state, law_init=law_state)
 mode = "undrained" if is_undrained else "drained"
 output_path = os.path.join(base_path, "benchmark_data")
 os.makedirs(output_path, exist_ok=True)
-stack = lambda initial, history: np.concatenate((np.asarray(initial), np.asarray(history)))
+stack = lambda initial, history: np.concatenate(
+    (np.asarray(initial), np.asarray(history))
+)
 stress_history = stack(stress_ref_stack, mp_traj.stress_stack)
 elastic_strain_history = stack(law_state.eps_e_stack, law_traj.eps_e_stack)
 radial_increment = np.asarray(mp_traj.L_stack[:, 0, 0]) * dt
@@ -89,18 +91,23 @@ radial_strain = np.concatenate(([0.0], np.cumsum(radial_increment)))
 axial_strain = np.arange(num_steps + 1) * axial_rate * dt
 np.savetxt(
     os.path.join(output_path, f"mcc_numerical_{mode}.csv"),
-    np.column_stack((
-        axial_strain, radial_strain,
-        np.r_[0.0, np.full(num_steps, axial_rate * dt)],
-        np.r_[0.0, radial_increment],
-        np.trace(stress_history, axis1=1, axis2=2) / 3,
-        stack(mp_state.q_stack, mp_traj.q_stack),
-        stack(mp_state.eps_v_stack, mp_traj.eps_v_stack),
-        mcc.rho_p / stack(mp_state.density_stack, mp_traj.density_stack),
-        stack(law_state.p_c_stack, law_traj.p_c_stack),
-        *np.moveaxis(stress_history[:, :3, :3].diagonal(axis1=1, axis2=2), 1, 0),
-        *np.moveaxis(elastic_strain_history[:, :3, :3].diagonal(axis1=1, axis2=2), 1, 0),
-    )),
+    np.column_stack(
+        (
+            axial_strain,
+            radial_strain,
+            np.r_[0.0, np.full(num_steps, axial_rate * dt)],
+            np.r_[0.0, radial_increment],
+            np.trace(stress_history, axis1=1, axis2=2) / 3,
+            stack(mp_state.q_stack, mp_traj.q_stack),
+            stack(mp_state.eps_v_stack, mp_traj.eps_v_stack),
+            mcc.rho_p / stack(mp_state.density_stack, mp_traj.density_stack),
+            stack(law_state.p_c_stack, law_traj.p_c_stack),
+            *np.moveaxis(stress_history[:, :3, :3].diagonal(axis1=1, axis2=2), 1, 0),
+            *np.moveaxis(
+                elastic_strain_history[:, :3, :3].diagonal(axis1=1, axis2=2), 1, 0
+            ),
+        )
+    ),
     delimiter=",",
     header="axial_strain,radial_strain,axial_increment,radial_increment,pressure_Pa,q_Pa,volumetric_strain,specific_volume,pc_Pa,stress_xx_Pa,stress_yy_Pa,stress_zz_Pa,eps_e_xx,eps_e_yy,eps_e_zz",
     comments="",
@@ -153,7 +160,7 @@ axs[1, 0].set_ylim(mcc.N * 0.5, mcc.N)
 
 v_ncl = hdx.ModifiedCamClay.get_v_ncl(
     jnp.array([1000, 100_000]),
-    mcc.p_ref,
+    mcc.p_ref_modl,
     mcc.N,
     mcc.lam,
 )
@@ -161,7 +168,7 @@ axs[1, 0].plot([1, 100], v_ncl, "b--", label="Normal Consolidation Line")
 
 v_csl = hdx.ModifiedCamClay.get_v_csl(
     jnp.array([1000, 100_000]),
-    mcc.p_ref,
+    mcc.p_ref_modl,
     mcc.N,
     mcc.lam,
     mcc.kap,
@@ -169,7 +176,12 @@ v_csl = hdx.ModifiedCamClay.get_v_csl(
 axs[1, 0].plot([1, 100], v_csl, "r--", label="Critical State Line")
 
 v_sl = hdx.ModifiedCamClay.get_v_sl(
-    10_000, jnp.array([10, law_state.p_c_stack[0]]), mcc.p_ref, mcc.N, mcc.lam, mcc.kap
+    10_000,
+    jnp.array([10, law_state.p_c_stack[0]]),
+    mcc.p_ref_modl,
+    mcc.N,
+    mcc.lam,
+    mcc.kap,
 )
 axs[1, 0].plot([1, 10], v_sl, "g--", label="Swelling Line")
 
@@ -195,7 +207,6 @@ else:
     axs[1, 1].grid(True)
     axs[1, 1].set_ylim(-0.2, 0.2)
     axs[1, 1].set_xlim(0.0, 0.2)
-
 
 
 plt.savefig(os.path.join(base_path, "mcc_triax.png"), dpi=300)

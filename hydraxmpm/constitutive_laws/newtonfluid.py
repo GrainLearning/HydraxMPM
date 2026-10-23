@@ -50,13 +50,15 @@ class NewtonFluid(ConstitutiveLaw):
         self.viscosity = viscosity
         self.beta = beta
 
-    def create_state(self, mp_state: Optional[MaterialPointState] = None) -> NewtonFluidState:
+    def create_state(
+        self, mp_state: Optional[MaterialPointState] = None
+    ) -> NewtonFluidState:
         return NewtonFluidState()
 
     def give_density_stack(
         self,
         p_stack,
-        density0_stack,
+        density_ref_stack,
     ):
         """Get reference density given current pressure
         and density
@@ -64,9 +66,9 @@ class NewtonFluid(ConstitutiveLaw):
 
         ratio_inv = jnp.maximum(p_stack / self.K + 1.0, 1e-9)
 
-        return density0_stack * (ratio_inv ** (1.0 / self.beta))
+        return density_ref_stack * (ratio_inv ** (1.0 / self.beta))
 
-    def _update_stress(self, F_inc, density, density0, dt):
+    def _update_stress(self, F_inc, density, density_ref, dt):
         """Calculates Cauchy stress for a single material point."""
 
         # Strain rate symmetric part of velocity gradient L
@@ -79,7 +81,7 @@ class NewtonFluid(ConstitutiveLaw):
         deps_dev = deps_dt - (deps_v / 3.0) * jnp.eye(3)
 
         # EOS
-        ratio = density / density0
+        ratio = density / density_ref
         ratio = jnp.maximum(ratio, 1e-6)  # Stability
         p = self.K * (ratio**self.beta - 1.0)
 
@@ -88,7 +90,7 @@ class NewtonFluid(ConstitutiveLaw):
 
         # Cauchy stress calculation
         stress = p * jnp.eye(3) + (2.0 * self.viscosity * deps_dev)
-        J = density0 / jnp.maximum(density, 1e-9)
+        J = density_ref / jnp.maximum(density, 1e-9)
 
         return J * stress
 
@@ -96,11 +98,8 @@ class NewtonFluid(ConstitutiveLaw):
         self, mp_state: MaterialPointState, law_state: NewtonFluidState, dt: float
     ) -> Tuple[MaterialPointState, NewtonFluidState]:
 
-        new_stress_stack = jax.vmap(self._update_stress, in_axes=(0, 0, 0,None))(
-            mp_state.F_inc_stack,
-            mp_state.density_stack,
-            mp_state.density0_stack,
-            dt
+        new_stress_stack = jax.vmap(self._update_stress, in_axes=(0, 0, 0, None))(
+            mp_state.F_inc_stack, mp_state.density_stack, mp_state.density_ref_stack, dt
         )
 
         new_mp = eqx.tree_at(lambda s: s.stress_stack, mp_state, new_stress_stack)

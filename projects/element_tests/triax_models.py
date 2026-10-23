@@ -32,11 +32,11 @@ stress_stack = p_stack[:, None, None] * jnp.eye(3)
 
 
 # Share these parameters
-density0_stack = jnp.atleast_1d(1000.0)  # density at p->0
+density_ref_stack = jnp.atleast_1d(1000.0)  # density at p->0
 rho_p = 2000.0
 K = 100_000
 M = 0.9
-v_0 = float(rho_p / density0_stack.at[0].get())
+v_ref = float(rho_p / density_ref_stack.at[0].get())
 
 ###########################################################################
 # Setup MCC logic and state
@@ -49,12 +49,11 @@ class Model(Enum):
     MU_I = "mu_i"
     NEWTON_FLUID = "newton"
     LINEAR_ELASTIC = "linear_elastic"
-    
+
 
 model = Model.MODIFIED_CAM_CLAY
 
 if model == Model.DRUCKER_PRAGER:
-
     law_logic = hdx.DruckerPragerHE(
         nu=0.3,
         M=M,
@@ -63,20 +62,19 @@ if model == Model.DRUCKER_PRAGER:
         debug_convergence=True,
     )
 
-    density_stack = law_logic.give_density_stack(p_stack, density0_stack)
+    density_stack = law_logic.give_density_stack(p_stack, density_ref_stack)
 
     law_state = law_logic.create_state(
         stress_stack=stress_stack,
     )
 elif model == Model.MODIFIED_CAM_CLAY:
-
     law_logic = hdx.ModifiedCamClayHE(
         nu=0.3,
         M=M,
         lam=0.2,
         kap=0.05,
         N=float(v_0),
-        p_ref=1000.0,
+        p_ref_model=1000.0,
         debug_convergence=True,
     )
 
@@ -86,7 +84,6 @@ elif model == Model.MODIFIED_CAM_CLAY:
         stress_stack=stress_stack,
     )
 elif model == Model.MU_I:
-
     law_logic = hdx.MuI_LC(
         mu_s=M / (3.0**0.5),
         mu_d=1.8 * M / (3.0**0.5),
@@ -95,7 +92,7 @@ elif model == Model.MU_I:
         K=K,
         rho_p=rho_p,
     )
-    density_stack = law_logic.give_density_stack(p_stack, density0_stack)
+    density_stack = law_logic.give_density_stack(p_stack, density_ref_stack)
     law_state = law_logic.create_state()
 elif model == Model.NEWTON_FLUID:
     law_logic = hdx.NewtonFluid(
@@ -103,7 +100,7 @@ elif model == Model.NEWTON_FLUID:
         viscosity=1e2,
         beta=7.0,
     )
-    density_stack = law_logic.give_density_stack(p_stack, density0_stack)
+    density_stack = law_logic.give_density_stack(p_stack, density_ref_stack)
 
     law_state = law_logic.create_state()
 elif model == Model.LINEAR_ELASTIC:
@@ -111,7 +108,7 @@ elif model == Model.LINEAR_ELASTIC:
         K=K,
         nu=0.3,
     )
-    density_stack = law_logic.give_density_stack(p_stack, density0_stack)
+    density_stack = law_logic.give_density_stack(p_stack, density_ref_stack)
     law_state = law_logic.create_state(
         stress_stack=stress_stack,
     )
@@ -120,20 +117,19 @@ elif model == Model.LINEAR_ELASTIC:
         K=K,
         nu=0.3,
     )
-    density_stack = law_logic.give_density_stack(p_stack, density0_stack)
+    density_stack = law_logic.give_density_stack(p_stack, density_ref_stack)
     law_state = law_logic.create_state(
         stress_stack=stress_stack,
     )
 
 elif model == Model.UNIFIED_MCC_INERTIAL:
-
     law_logic = hdx.UnifiedRM(
         nu=0.3,
         M_csl=M,
         lam=0.2,
         kap=0.05,
         gamma=float(v_0),
-        p_ref=1000.0,
+        p_ref_model=1000.0,
         I_v=1e-4,
         I_M=1e-4,
         M_inf=1.5 * M,
@@ -147,7 +143,6 @@ elif model == Model.UNIFIED_MCC_INERTIAL:
     )
 
 elif model == Model.DRUCKER_PRAGER_INERTIAL:
-
     law_logic = hdx.DruckerPragerHEI(
         nu=0.3,
         M=M,
@@ -160,7 +155,7 @@ elif model == Model.DRUCKER_PRAGER_INERTIAL:
         debug_convergence=True,
     )
 
-    density_stack = law_logic.give_density_stack(p_stack, density0_stack)
+    density_stack = law_logic.give_density_stack(p_stack, density_ref_stack)
 
     law_state = law_logic.create_state(
         stress_stack=stress_stack,
@@ -191,7 +186,7 @@ triaxial_test = hdx.TriaxialTest(
 mp_state = hdx.MaterialPointState.create(
     stress_stack=stress_stack,
     density_stack=density_stack,
-    density0_stack=density0_stack,
+    density_ref_stack=density_ref_stack,
     volume_stack=jnp.array([1.0]),
 )
 

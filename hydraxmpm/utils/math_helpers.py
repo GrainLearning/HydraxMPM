@@ -11,6 +11,7 @@ import jax.numpy as jnp
 from jaxtyping import Float, Array
 from typing import Any, Tuple
 
+
 def get_spin_tensor(L):
     """Get the Spin Tensor W"""
     return 0.5 * (L - L.T)
@@ -52,16 +53,16 @@ def inv_3x3_robust(m, gradient_clip_val=1e6):
 
 
 def get_double_contraction(A, B):
-    """"
+    """ "
     Computes tensor double contraction A:B = trace(A@ B.T)
 
     Rank-agnostic: works for single tensors or stacks (3,3), (N,3,3), (B,T,3,3) etc
     """
     return jnp.einsum("...ij,...ij->...", A, B)
 
+
 def get_pressure(stress):
     """Get compression positive pressure from the cauchy stress tensor.
-    (Plane strain)
 
     Rank-agnostic: works for single tensors or stacks (3,3), (N,3,3), (B,T,3,3) etc.
 
@@ -110,7 +111,7 @@ def get_J2(stress=None, dev_stress=None, pressure=None):
     """
     if dev_stress is None:
         if stress is None:
-             raise ValueError("Must provide either 'stress' or 'dev_stress'")
+            raise ValueError("Must provide either 'stress' or 'dev_stress'")
         dev_stress = get_dev_stress(stress, pressure)
     #  trace(s @ s.T) that preserves the leading dimension
     return 0.5 * get_double_contraction(dev_stress, dev_stress)
@@ -138,6 +139,7 @@ def get_q_vm(stress=None, dev_stress=None, pressure=None):
     J2 = get_J2(stress, dev_stress, pressure)
     return jnp.sqrt(3 * J2)
 
+
 def get_scalar_shear_stress(stress, dev_stress, pressure):
     """
     Get shear stress tau = sqrt(J2).
@@ -149,7 +151,6 @@ def get_scalar_shear_stress(stress, dev_stress, pressure):
 def get_volumetric_strain(strain):
     "Get compressive positive volumetric strain."
     return jnp.trace(strain, axis1=-2, axis2=-1)
-
 
 
 def get_hencky_strain(F):
@@ -181,10 +182,10 @@ def get_hencky_strain(F):
     # rotate back to global frame
     # Spatial Hencky Strain: eps = U @ diag(ln(s)) @ U.T
     # rank agnostic  jnp.diag(log_s), then u @ eps_principal @ u.T
-    eps_spatial = jnp.einsum('...ik,...k,...jk->...ij', u, log_s, u)
-
+    eps_spatial = jnp.einsum("...ik,...k,...jk->...ij", u, log_s, u)
 
     return eps_spatial
+
 
 def get_strain_rate_tensor(L):
     """Get strain rate tensor from velocity gradient."""
@@ -192,12 +193,13 @@ def get_strain_rate_tensor(L):
     # rank_agnostic symmpetric part
     return 0.5 * (L + L_T)
 
+
 def get_shear_strain_vm(strain=None, dev_strain=None):
     """
     Get the scalar von-Mises equivalent shear strain.
-    
+
     This is the work-conjugate variable to the von-Mises shear stress q.
-    
+
     $$
     \\varepsilon_q = \\sqrt{\\frac{2}{3} \\mathbf{e} : \\mathbf{e}}
     $$
@@ -217,9 +219,9 @@ def get_shear_strain_vm(strain=None, dev_strain=None):
 
     # Double contraction e:e (rank agnostic)
     # This is equivalent to sum(e_ij * e_ij)
-    e_contraction = jnp.einsum('...ij,...ij->...', dev_strain, dev_strain)
+    e_contraction = jnp.einsum("...ij,...ij->...", dev_strain, dev_strain)
 
-    return jnp.sqrt((2.0 / 3.0) * (e_contraction ) +1e-16)
+    return jnp.sqrt((2.0 / 3.0) * (e_contraction) + 1e-16)
 
 
 def get_dev_strain(strain, vol_strain=None):
@@ -232,15 +234,17 @@ def get_dev_strain(strain, vol_strain=None):
     if vol_strain is None:
         vol_strain = get_volumetric_strain(strain)
 
-    return strain - (vol_strain[..., None, None] / 3.0) *jnp.eye(3)
+    return strain - (vol_strain[..., None, None] / 3.0) * jnp.eye(3)
 
 
 # --------------------------------------------------------------
 # Stack Aliases (Backward Compatibility)
 # --------------------------------------------------------------
 
+
 def get_double_contraction_stack(A_stack, B_stack):
     return get_double_contraction(A_stack, B_stack)
+
 
 def get_pressure_stack(stress_stack):
     return get_pressure(stress_stack)
@@ -249,30 +253,44 @@ def get_pressure_stack(stress_stack):
 def get_dev_stress_stack(stress_stack, pressure_stack=None):
     return get_dev_stress(stress_stack, pressure_stack)
 
+
 def get_q_vm_stack(stress_stack, dev_stress_stack=None, pressure_stack=None):
-    return get_q_vm(stress=stress_stack, dev_stress=dev_stress_stack, pressure=pressure_stack)
+    return get_q_vm(
+        stress=stress_stack, dev_stress=dev_stress_stack, pressure=pressure_stack
+    )
 
 
 def get_J2_stack(stress_stack, dev_stress_stack=None, pressure_stack=None):
-    return get_J2(stress=stress_stack, dev_stress=dev_stress_stack, pressure=pressure_stack)
+    return get_J2(
+        stress=stress_stack, dev_stress=dev_stress_stack, pressure=pressure_stack
+    )
 
-def get_scalar_shear_stress_stack(stress_stack, dev_stress_stack=None, pressure_stack=None):
-    return get_scalar_shear_stress(stress=stress_stack, dev_stress=dev_stress_stack, pressure=pressure_stack)
 
-def get_scalar_shear_stress_stack(stress_stack, dev_stress_stack=None, pressure_stack=None):
-    return get_scalar_shear_stress(stress=stress_stack, dev_stress=dev_stress_stack, pressure=pressure_stack)
+def get_scalar_shear_stress_stack(
+    stress_stack, dev_stress_stack=None, pressure_stack=None
+):
+    return get_scalar_shear_stress(
+        stress=stress_stack, dev_stress=dev_stress_stack, pressure=pressure_stack
+    )
+
+
+def get_scalar_shear_stress_stack(
+    stress_stack, dev_stress_stack=None, pressure_stack=None
+):
+    return get_scalar_shear_stress(
+        stress=stress_stack, dev_stress=dev_stress_stack, pressure=pressure_stack
+    )
 
 
 def get_volumetric_strain_stack(strain_stack):
     return get_volumetric_strain(strain_stack)
 
 
-
 def get_hencky_strain_stack(F_stack):
     """Vectorized version of get Hencky strain."""
     if F_stack is None:
         return None
-    
+
     # Optional: Check if the array is empty to avoid JAX errors
     if hasattr(F_stack, "shape") and (0 in F_stack.shape):
         return jnp.zeros_like(F_stack)
@@ -281,11 +299,11 @@ def get_hencky_strain_stack(F_stack):
     return vmap_get_hencky(F_stack)
 
 
-
 def get_dev_strain_stack(strain_stack):
     """Get deviatoric strain from a stack of strain tensors."""
     # This was calling itself recursively; change to call the rank-agnostic function
     return get_dev_strain(strain_stack)
+
 
 def get_strain_rate_tensor_stack(L_stack):
     """Get strain rate tensor from a stack of velocity gradients."""
@@ -293,14 +311,12 @@ def get_strain_rate_tensor_stack(L_stack):
 
 
 def get_shear_strain_vm_stack(strain_stack, dev_strain_stack=None):
-    return get_shear_strain_vm(strain_stack,dev_strain_stack)
-
+    return get_shear_strain_vm(strain_stack, dev_strain_stack)
 
 
 # --------------------------------------------------------------
-# TODO
+# TODO_CODE_CLEANUP migrate other helper functions
 # --------------------------------------------------------------
-
 
 
 def get_scalar_shear_strain(
@@ -389,9 +405,6 @@ def get_small_strain_stack(F_stack):
     """Get small strain tensor from a stack of deformation gradients."""
     vmap_get_small_strain = jax.vmap(get_small_strain)
     return vmap_get_small_strain(F_stack)
-
-
-
 
 
 def phi_to_e(phi):
@@ -540,7 +553,7 @@ def get_phi_from_bulk_density_stack(absolute_density_stack, bulk_density_stack):
 
 
 def precondition_from_lithostatic(
-    density0_stack: Float[Array, "num_points"],
+    density_ref_stack: Float[Array, "num_points"],
     depth_stack: Float[Array, "num_points"],
     gravity,
     slope_angle_deg: float = 0.0,
@@ -553,10 +566,10 @@ def precondition_from_lithostatic(
     theta = jnp.radians(slope_angle_deg)
 
     # calculate vertical stress (lithostatic)
-    # sigma_v = rho_c * g * z
-    sigma_v_stack = density0_stack * gravity * depth_stack*jnp.cos(theta)
+    # sigma_v = rho_ref * g * z
+    sigma_v_stack = density_ref_stack * gravity * depth_stack * jnp.cos(theta)
 
-    tau_stack = density0_stack * gravity * depth_stack * jnp.sin(theta)
+    tau_stack = density_ref_stack * gravity * depth_stack * jnp.sin(theta)
 
     # calculate horizontal stress (K0 assumption)
     sigma_h_stack = k0 * sigma_v_stack
@@ -565,7 +578,7 @@ def precondition_from_lithostatic(
     # assuming triaxial symmetry (sigma_x = sigma_y = sigma_h)
     p_stack = (sigma_v_stack + 2.0 * sigma_h_stack) / 3.0
 
-    q_stack = jnp.sqrt((sigma_v_stack - sigma_h_stack)**2 + 3.0 * tau_stack**2)
+    q_stack = jnp.sqrt((sigma_v_stack - sigma_h_stack) ** 2 + 3.0 * tau_stack**2)
 
     return p_stack, q_stack
 
@@ -586,9 +599,9 @@ def reconstruct_stress_from_triaxial(
     def make_tensor(sv, sh):
         return jnp.diag(jnp.array([sh, sh, sv]))  # Assuming Z is vertical
 
-    stress0_stack = jax.vmap(make_tensor)(sig_v, sig_h)
+    stress_ref_stack = jax.vmap(make_tensor)(sig_v, sig_h)
 
-    return stress0_stack
+    return stress_ref_stack
 
 
 def safe_inv_scalar_clamped(d, gradient_clip_val=1e6):

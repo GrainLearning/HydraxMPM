@@ -104,18 +104,18 @@ class ChuteProcedure:
             raise ValueError("fill depth must be an integer number of cells")
 
         spacing = params.particle_spacing
-        stream = params.periodic_x_min + (
-            jnp.arange(n_cells_x * params.particles_per_axis) + 0.5
-        ) * spacing
-        normal = params.base_y + (
-            jnp.arange(n_cells_y * params.particles_per_axis) + 0.5
-        ) * spacing
+        stream = (
+            params.periodic_x_min
+            + (jnp.arange(n_cells_x * params.particles_per_axis) + 0.5) * spacing
+        )
+        normal = (
+            params.base_y
+            + (jnp.arange(n_cells_y * params.particles_per_axis) + 0.5) * spacing
+        )
         xx, yy = jnp.meshgrid(stream, normal, indexing="xy")
         position = jnp.stack([xx.ravel(), yy.ravel()], axis=-1).astype(jnp.float32)
         velocity = jnp.zeros_like(position)
-        density = jnp.full(
-            position.shape[0], params.bulk_density, dtype=jnp.float32
-        )
+        density = jnp.full(position.shape[0], params.bulk_density, dtype=jnp.float32)
         return position, velocity, density
 
     def initialize_lithostatic_stress(self, position, density):
@@ -146,7 +146,7 @@ class ChuteProcedure:
 
         model_name = params.constitutive_model.lower()
         if model_name == "mu_i":
-            law = hdx.MuI_LC(
+            law = hdx.MuIExplicit(
                 mu_s=jnp.tan(jnp.deg2rad(params.friction_angle_deg)),
                 mu_d=jnp.tan(jnp.deg2rad(params.dynamic_friction_angle_deg)),
                 I_0=0.35,
@@ -155,10 +155,8 @@ class ChuteProcedure:
                 rho_p=params.grain_density,
                 alpha=0.1,
             )
-            law_state = law.create_state_from_density(
-                density_stack=density,
-                pressure_stack=pressure,
-            )
+            law_state = law.create_state()
+
         elif model_name == "mu_i_incompressible":
             law = hdx.MuI_Incompressible(
                 mu_s=jnp.tan(jnp.deg2rad(params.friction_angle_deg)),
@@ -190,7 +188,7 @@ class ChuteProcedure:
                 nu=0.3,
                 K=params.bulk_modulus,
                 mu_1=jnp.tan(jnp.deg2rad(params.friction_angle_deg)),
-                rho_0=params.separation_density_ratio * params.bulk_density,
+                density_cutoff=params.separation_density_ratio * params.bulk_density,
             )
             law_state = law.create_state(stress_stack=stress)
         else:
@@ -244,9 +242,11 @@ class ChuteProcedure:
         params = self.params
         mp = state.world.material_points[0]
         expected_volume = params.cell_size**2 / params.ppc
-        expected_mass = params.bulk_density * (
-            params.periodic_x_max - params.periodic_x_min
-        ) * params.fill_depth
+        expected_mass = (
+            params.bulk_density
+            * (params.periodic_x_max - params.periodic_x_min)
+            * params.fill_depth
+        )
         actual_mass = float(jnp.sum(mp.mass_stack))
 
         if not np.isclose(float(mp.volume_stack[0]), expected_volume):
@@ -344,9 +344,7 @@ def run_sim(
         f"steps={procedure.total_steps}"
     )
 
-    full_chunks, remainder = divmod(
-        procedure.total_steps, procedure.output_steps
-    )
+    full_chunks, remainder = divmod(procedure.total_steps, procedure.output_steps)
     chunk_lengths = [procedure.output_steps] * full_chunks
     if remainder:
         chunk_lengths.append(remainder)

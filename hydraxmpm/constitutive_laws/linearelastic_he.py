@@ -29,14 +29,8 @@ class LinearElasticHEState(ConstitutiveLawState):
 
 
 class LinearElasticHE(ConstitutiveLaw):
-    """Isotropic linear elastic material solved in incremental form.
+    """Finite-strain quadratic Hencky elastic material."""
 
-    Attributes:
-        nu: Poisson's ratio.
-        G: Shear modulus.
-        K: Bulk modulus.
-
-    """
     nu: float | Float[Array, ""]
     G: float | Float[Array, ""]
     K: float | Float[Array, ""]
@@ -48,30 +42,26 @@ class LinearElasticHE(ConstitutiveLaw):
         self: Self,
         K: float | Float[Array, ""],
         nu: float | Float[Array, ""],
-        tension_cutoff: bool = True,
-        debug_convergence: bool = eqx.field(static=True, default=False)
-    ) -> Self:
-        """Initialize the isotropic linear elastic material."""
+        tension_cutoff: bool = False,
+        debug_convergence: bool = False,
+    ) -> None:
         self.nu = nu
         self.K = K
-        E = 3.0 * K * (1.0 - 2.0 * nu)
-        self.G = E / (2.0 * (1.0 + nu))
-
+        self.G = 3.0 * K * (1.0 - 2.0 * nu) / (2.0 * (1.0 + nu))
         self.tension_cutoff = tension_cutoff
-        debug_convergence: bool = eqx.field(static=True, default=False)
+        self.debug_convergence = debug_convergence
 
     def give_density_stack(
         self,
         p_stack,
-        density0_stack,
+        density_ref_stack,
     ):
         """Get reference density given current pressure
         and density
         """
 
-        return density0_stack * jnp.exp(p_stack / self.K)
+        return density_ref_stack * jnp.exp(p_stack / self.K)
 
-   
     def create_state(
         self,
         stress_stack: Float[Array, "num_points 3 3"],
@@ -91,12 +81,10 @@ class LinearElasticHE(ConstitutiveLaw):
 
             return jax.scipy.linalg.expm(-2.0 * eps_total)
 
-
         be_initial = jax.vmap(invert_stress)(stress_stack)
         return LinearElasticHEState(be_stack=be_initial)
 
-
-    def _update_stress(self, F_inc, be_prev, density,  dt):
+    def _update_stress(self, F_inc, be_prev, density, dt):
 
         be_next = F_inc @ be_prev @ F_inc.T
 
@@ -143,7 +131,7 @@ class LinearElasticHE(ConstitutiveLaw):
             dt,
         )
 
-        new_mp = eqx.tree_at(lambda m: (m.stress_stack), mp_state, (new_stress))
+        new_mp = eqx.tree_at(lambda m: m.stress_stack, mp_state, (new_stress))
         new_law = eqx.tree_at(
             lambda l: l.be_stack,
             law_state,

@@ -25,6 +25,7 @@ from .material_points.material_points import (
 )
 
 from .common.simstate import WorldState, MechanicsState, SimState
+from .common.problem import ProblemParams, ProblemSetup
 
 try:
     from .common.rerun import RerunVisualizer
@@ -47,22 +48,43 @@ from .constitutive_laws.constitutive_law import (
     ConstitutiveLaw,
 )
 
+# Incremental versions of constitutive laws
 from .constitutive_laws.newtonfluid import NewtonFluid, NewtonFluidState
-from .constitutive_laws.mu_i_incompressible import (
-    MuI_Incompressible,
-    MuIIncompressibleState,
-    MuI_LC,
-    MuI_regularized,
-    MuIState,
-)
 from .constitutive_laws.modifiedcamclay import ModifiedCamClay, ModifiedCamClayState
 from .constitutive_laws.linearelastic import LinearElasticLaw, LinearElasticState
 from .constitutive_laws.druckerprager import DruckerPrager, DruckerPragerState
+from .constitutive_laws.mu_i_explicit import MuIExplicit, MuIExplicitState
 
 # Hyperelastic versions of some constitutive laws
 from .constitutive_laws.druckerprager_he import DruckerPragerHE, DruckerPragerHEState
-from .constitutive_laws.modifiedcamclay_he import ModifiedCamClayHE, ModifiedCamClayHEState
+from .constitutive_laws.modifiedcamclay_he import (
+    ModifiedCamClayHE,
+    ModifiedCamClayHEState,
+)
 from .constitutive_laws.linearelastic_he import LinearElasticHE, LinearElasticHEState
+from .constitutive_laws.elasto_plastic_inertial_curved import (
+    ElastoPlasticInertialCurvedState,
+    ElastoPlasticInertialCurvedParams,
+    ElastoPlasticInertialCurved,
+)
+
+# from .constitutive_laws.epi_v2 import (
+#     ElastoPlasticInertialCurvedState,
+#     ElastoPlasticInertialCurvedParams,
+#     ElastoPlasticInertialCurved,
+# )
+from .constitutive_laws.elasto_plastic_curved import (
+    ElastoPlasticCurvedState,
+    ElastoPlasticCurvedParams,
+    ElastoPlasticCurved,
+)
+
+# Incompressible version
+from .constitutive_laws.mu_i_incompressible import (
+    MuI_Incompressible,
+    MuIIncompressibleState,
+)
+
 
 from .solvers.usl import USLSolver, USLSolverState
 
@@ -104,6 +126,7 @@ from .utils.generate_body import generate_particles_in_sdf
 from .element_tests.driver import ElementTestDriver
 
 from .element_tests.triaxial_test import TriaxialTest
+from .element_tests.simple_shear_test import SimpleShearTest
 
 from .common.builder import SimBuilder
 
@@ -122,7 +145,7 @@ from .utils.math_helpers import (
     get_volumetric_strain,
     get_q_vm,
     inv_2x2_robust,
-    rotation_2d
+    rotation_2d,
 )
 
 from jaxtyping import Array, Float

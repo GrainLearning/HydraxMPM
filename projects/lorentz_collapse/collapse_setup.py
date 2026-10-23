@@ -23,7 +23,6 @@ class CollapseParams(eqx.Module):
 
 
 class CollapseSetup:
-
     origin: tuple[float, float] = (0.0, -0.21)  # [m]
     end: tuple[float, float] = (2.0, 0.41)  # [m]
     # cell_size: float = 0.0025  # [m] # high res
@@ -57,7 +56,9 @@ class CollapseSetup:
         if sim_params is None:
             default_bumps = SpectralSetup()
             default_frictions = SpectralSetup()
-            sim_params = CollapseParams(bumps=default_bumps, frictions=default_frictions )
+            sim_params = CollapseParams(
+                bumps=default_bumps, frictions=default_frictions
+            )
 
         sim_builder = hdx.SimBuilder()
 
@@ -81,14 +82,14 @@ class CollapseSetup:
         depths = jnp.maximum(y_surface - position_stack[:, 1], 0.05)
 
         p_stack, q_stack = hdx.precondition_from_lithostatic(
-                density_stack=density_stack,
-                depth_stack=depths,
-                gravity=9.81,
-                slope_angle_deg=sim_params.tilt_angle,
-                k0=0.5
+            density_stack=density_stack,
+            depth_stack=depths,
+            gravity=9.81,
+            slope_angle_deg=sim_params.tilt_angle,
+            k0=0.5,
         )
         stress_stack = hdx.reconstruct_stress_from_triaxial(p_stack, q_stack)
-        
+
         self.mp_id = sim_builder.add_material_points(
             position_stack=position_stack,
             density_stack=density_stack,
@@ -128,12 +129,11 @@ class CollapseSetup:
             )
 
         elif self.law == "drucker_prager":
-
             law = hdx.DruckerPrager(
                 nu=0.3,
                 K=self.K,
                 mu_1=mu_s,
-                rho_0=self.rho_0,
+                density_cutoff=self.rho_0,
             )
             law_state = law.create_state(stress_stack=stress_stack)
             self.law_id = sim_builder.add_constitutive_law(law=law, law_state=law_state)
@@ -270,7 +270,7 @@ class CollapseSetup:
             bumpy_floor = eqx.tree_at(
                 lambda p: (p.bumps, p.frictions),
                 state.world.sdfs[self.bumpy_floor_sdf_idx],
-                (params.bumps, params.frictions)
+                (params.bumps, params.frictions),
             )
             state = eqx.tree_at(
                 lambda s: s.world.sdfs[self.bumpy_floor_sdf_idx],
@@ -356,7 +356,6 @@ class CollapseSetup:
 
     def log_simulation(self, sim_state, sim_id=None):
 
-
         sim_id = int(sim_id)
         mp_state = sim_state.world.material_points[0]
 
@@ -372,7 +371,7 @@ class CollapseSetup:
                 v_max=0.5,
                 label=f"sim_{sim_id}/particles",
                 property_name="velocity_stack",
-                scale_radius=2
+                scale_radius=2,
             )
         if self.vtk_output is not None:
             self.vtk_output.log_particles(
@@ -401,13 +400,12 @@ class CollapseSetup:
             )
 
             state = eqx.tree_at(
-                lambda s: 
-                (
+                lambda s: (
                     s.world.sdfs[self.bumpy_floor_sdf_idx],
                     s.mechanics.forces[self.gravity_f_id],
                 ),
                 state,
-                (bumpy_floor, gravity)
+                (bumpy_floor, gravity),
             )
 
         num_steps = int(self.total_time / self.dt)

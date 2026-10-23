@@ -30,7 +30,7 @@ N_samples = 1000
 PARAM_SPECS = [
     {"name": "M", "min": 0.5, "max": 2.0},
     {"name": "lam", "min": 0.01, "max": 0.2},
-    {"name": "kap_perc", "min": 0.1, "max": 0.9}, 
+    {"name": "kap_perc", "min": 0.1, "max": 0.9},
     {"name": "N", "min": 0.4, "max": 4.0},
     {"name": "nu", "min": 0.1, "max": 0.45},
 ]
@@ -39,16 +39,18 @@ PARAM_SPECS = [
 # Setup default material parameters and loading procedure for single element test
 ###########################################################################
 
+
 class LoadingParameters(eqx.Module):
     """
     A container for all material parameters
     """
+
     nu: float = 0.3
     M: float = 0.9
     lam: float = 0.2
     kap: float = 0.05
     N: float = 2.0
-    p_ref: float = 1000.0
+    p_ref_model: float = 1000.0
     rho_p: float = 2675.0  # 2.7 * 1000
     OCR: float = 1.0
     confine: float = 50_000.0  # 50 kPa
@@ -71,14 +73,13 @@ class LoadingProcedure(eqx.Module):
         Returns a dictionary or PyTree of results (Trajectories).
         """
 
-
         base_law = hdx.ModifiedCamClay(
             nu=config.nu,
             M=config.M,
             lam=config.lam,
             kap=config.kap,
             N=config.N,
-            p_ref=config.p_ref,
+            p_ref_model=config.p_ref_model,
             rho_p=config.rho_p,
         )
 
@@ -96,9 +97,7 @@ class LoadingProcedure(eqx.Module):
             stress_stack=stress_stack, density_stack=density_stack
         )
 
-
         dt = self.dt
-
 
         triaxial_test = hdx.TriaxialTest(
             solver=driver,
@@ -118,6 +117,7 @@ class LoadingProcedure(eqx.Module):
             mp_traj.stress_stack / 1000,
             mp_traj.eps_stack,
         )
+
 
 DATASET_MODES = {
     "drained": {"is_undrained": False, "is_p_constant": True},

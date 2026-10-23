@@ -45,7 +45,6 @@ def generate_particles_in_sdf(
             subkey, (num_particles, dim), minval=bounds_min, maxval=bounds_max
         )
     elif mode in ["regular", "gauss_legendre"]:
-
         # Create integer grid indices that cover the bounding box
         start_idx = jnp.floor(bounds_min / cell_size).astype(int)
         end_idx = jnp.ceil(bounds_max / cell_size).astype(int)
@@ -58,8 +57,6 @@ def generate_particles_in_sdf(
         offsets = None
 
         if mode == "regular":
-
-            # Do linear subdivision: e.g., ppc=4 (2D) -> 2x2 grid inside cell
             pts_per_dim = int(np.ceil(ppc ** (1 / dim)))
 
             # Linspace from 0 to 1 to shift center points
@@ -83,7 +80,7 @@ def generate_particles_in_sdf(
     mask = dists < 0.0
 
     # Filter and return points inside the SDF
-    
+
     valid_points = candidate_point_stack[mask]
 
     return valid_points

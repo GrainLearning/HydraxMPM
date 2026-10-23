@@ -23,6 +23,8 @@ from ..utils.math_helpers import (
     get_spin_tensor,
     get_jaumann_increment,
 )
+
+
 def get_bulk_modulus(E, nu):
     return E / (3.0 * (1.0 - 2.0 * nu))
 
@@ -68,9 +70,7 @@ class LinearElasticLaw(ConstitutiveLaw):
     debug_convergence: bool = eqx.field(static=True, default=False)
 
     def __init__(
-        self: Self,
-        E: float | Float[Array, ""],
-        nu: float | Float[Array, ""]
+        self: Self, E: float | Float[Array, ""], nu: float | Float[Array, ""]
     ) -> Self:
         """Initialize the isotropic linear elastic material."""
 
@@ -82,23 +82,23 @@ class LinearElasticLaw(ConstitutiveLaw):
         self.lam = get_lame_modulus(E, nu)
 
     def create_state(
-            self,
-            stress_stack_or_mp: MaterialPointState | Float[Array, "num_points 3 3"],
-        ) -> LinearElasticState:
-            """Create the constitutive law state."""
-            if isinstance(stress_stack_or_mp, MaterialPointState):
-                stress_ref = stress_stack_or_mp.stress_stack
-            else:
-                stress_ref = stress_stack_or_mp
+        self,
+        stress_stack_or_mp: MaterialPointState | Float[Array, "num_points 3 3"],
+    ) -> LinearElasticState:
+        """Create the constitutive law state."""
+        if isinstance(stress_stack_or_mp, MaterialPointState):
+            stress_ref = stress_stack_or_mp.stress_stack
+        else:
+            stress_ref = stress_stack_or_mp
 
-            return LinearElasticState(stress_ref_stack=stress_ref)
+        return LinearElasticState(stress_ref_stack=stress_ref)
 
     def _update_stress(
         self,
         F_inc: Float[Array, "3 3"],
         stress_prev: Float[Array, "3 3"],
         rho: float | Float[Array, ""],
-        rho_0: float | Float[Array, ""],
+        density_ref: float | Float[Array, ""],
         dt: float | Float[Array, ""],
     ) -> Float[Array, "3 3"]:
 
@@ -110,10 +110,12 @@ class LinearElasticLaw(ConstitutiveLaw):
         stress_prev_rot = get_jaumann_increment(stress_prev, W, dt)
 
         stress_next = (
-            stress_prev_rot + self.lam * jnp.trace(deps) * jnp.eye(3) + 2.0 * self.G * deps
+            stress_prev_rot
+            + self.lam * jnp.trace(deps) * jnp.eye(3)
+            + 2.0 * self.G * deps
         )
 
-        J = rho_0 / jnp.maximum(rho, 1e-9)
+        J = density_ref / jnp.maximum(rho, 1e-9)
         return J * stress_next
 
     def update(
@@ -124,7 +126,7 @@ class LinearElasticLaw(ConstitutiveLaw):
             material_points_state.F_inc_stack,
             material_points_state.stress_stack,
             material_points_state.density_stack,
-            material_points_state.density0_stack,
+            material_points_state.density_ref_stack,
             dt,
         )
 

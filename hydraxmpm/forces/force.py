@@ -9,7 +9,8 @@ Explanation:
 
     The force class contains hooks that are called at various stages of the MPM solver.
 """
-from __future__ import annotations 
+
+from __future__ import annotations
 
 import equinox as eqx
 from typing import Self, List, Optional, Tuple, Dict, TYPE_CHECKING
@@ -27,7 +28,6 @@ from ..sdf.sdfobject import SDFObjectBase
 from ..grid.grid import GridDomain
 
 
-
 class BaseForceState(eqx.Module):
     pass
 
@@ -37,15 +37,14 @@ from ..sdf.sdfobject import SDFObjectState
 
 
 class Force(eqx.Module):
-
     def apply_kinematics(
         self: Self,
         world: WorldState,
         mechanics: MechanicsState,
-        sdf_logics: Tuple[SDFObjectBase,...],
+        sdf_logics: Tuple[SDFObjectBase, ...],
         couplings: Tuple[BodyCoupling, ...],
         dt,
-        time
+        time,
     ) -> Tuple[WorldState, MechanicsState]:
         """
         Apply hook 1 (e.g., Move rigid body)
@@ -61,7 +60,7 @@ class Force(eqx.Module):
         couplings: Tuple[BodyCoupling, ...],
         grid_domains: Tuple[GridDomain, ...],
         dt,
-        time
+        time,
     ):
         """
         Apply hook 2 nefore particle to grid transfer, acting on particles.
@@ -77,7 +76,7 @@ class Force(eqx.Module):
         couplings: Tuple[BodyCoupling, ...],
         grid_domains: Tuple[GridDomain, ...],
         dt,
-        time
+        time,
     ):
         """
         Apply hook 3 before integration acting on grid.
@@ -96,12 +95,30 @@ class Force(eqx.Module):
         couplings: Tuple[BodyCoupling, ...],
         grid_domains: Tuple[GridDomain, ...],
         dt,
-        time
+        time,
     ):
         """
         Apply hook 4 before g2p (after integration) acting on grid.
 
         The grid momentum can be modified here.
 
+        """
+        return world, mechanics, sim_cache
+
+    def apply_particle_constraints(
+        self: Self,
+        world: WorldState,
+        mechanics: MechanicsState,
+        sim_cache,
+        sdf_logics: Tuple[SDFObjectBase, ...],
+        couplings: Tuple[BodyCoupling, ...],
+        grid_domains: Tuple[GridDomain, ...],
+        dt,
+        time,
+    ):
+        """
+        Apply hook 5 after particle advection and delta correction.
+
+        Particle-level constraints after p2g and integration correction.
         """
         return world, mechanics, sim_cache
