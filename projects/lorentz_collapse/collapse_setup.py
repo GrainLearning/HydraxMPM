@@ -135,7 +135,7 @@ class CollapseSetup:
                 mu_1=mu_s,
                 density_cutoff=self.rho_0,
             )
-            law_state = law.create_state(stress_stack=stress_stack)
+            law_state = law.create_state_from_stress(stress_stack)
             self.law_id = sim_builder.add_constitutive_law(law=law, law_state=law_state)
 
         ###########################################################################

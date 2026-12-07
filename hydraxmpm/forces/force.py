@@ -13,7 +13,7 @@ Explanation:
 from __future__ import annotations
 
 import equinox as eqx
-from typing import Self, List, Optional, Tuple, Dict, TYPE_CHECKING
+from typing import List, Optional, Tuple, Dict, TYPE_CHECKING
 
 if TYPE_CHECKING:
     # fixes circular import with SimState
@@ -38,7 +38,7 @@ from ..sdf.sdfobject import SDFObjectState
 
 class Force(eqx.Module):
     def apply_kinematics(
-        self: Self,
+        self,
         world: WorldState,
         mechanics: MechanicsState,
         sdf_logics: Tuple[SDFObjectBase, ...],
@@ -68,7 +68,7 @@ class Force(eqx.Module):
         return world, mechanics, sim_cache
 
     def apply_grid_forces(
-        self: Self,
+        self,
         world: WorldState,
         mechanics: MechanicsState,
         sim_cache,
@@ -87,7 +87,7 @@ class Force(eqx.Module):
         return world, mechanics, sim_cache
 
     def apply_grid_moments(
-        self: Self,
+        self,
         world: WorldState,
         mechanics: MechanicsState,
         sim_cache,
@@ -106,7 +106,7 @@ class Force(eqx.Module):
         return world, mechanics, sim_cache
 
     def apply_particle_constraints(
-        self: Self,
+        self,
         world: WorldState,
         mechanics: MechanicsState,
         sim_cache,

@@ -10,18 +10,20 @@ import hydraxmpm as hdx
 def test_create():
     """Unit test the initialization of the isotropic linear elastic material."""
 
-    material = hdx.LinearElasticLaw(E=1000.0, nu=0.2)
+    params = hdx.LinearElasticParams(bulk_modulus=555.5555555555557, poisson_ratio=0.2)
+    material = hdx.LinearElasticLaw(params=params)
 
     assert isinstance(material, hdx.LinearElasticLaw)
     np.testing.assert_allclose(material.E, 1000.0)
-    np.testing.assert_allclose(material.nu, 0.2)
-    np.testing.assert_allclose(material.G, 416.666667)
-    np.testing.assert_allclose(material.K, 555.5555555555557)
+    np.testing.assert_allclose(material.params.poisson_ratio, 0.2)
+    np.testing.assert_allclose(material.shear_modulus, 416.666667)
+    np.testing.assert_allclose(material.params.bulk_modulus, 555.5555555555557)
 
 
 
 def test_update_stress_3d():
-    material = hdx.LinearElasticLaw(E=0.1, nu=0.1)
+    params = hdx.LinearElasticParams(bulk_modulus=0.041666666666666664, poisson_ratio=0.1)
+    material = hdx.LinearElasticLaw(params=params)
     dt = 0.1
 
     # We want deps = 0.01 * I

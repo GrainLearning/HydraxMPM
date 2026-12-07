@@ -29,6 +29,12 @@ flowdex/
 projects/collapse/output/
 projects/element_tests/plots/
 projects/granular_chute_flow/output/
+projects/bar_collapse/
+projects/cylinder_chute_flow/
+projects/epi/
+projects/wang_discharge/
+projects/*/output/
+/projects_proto/
 
 # C extensions
 *.so

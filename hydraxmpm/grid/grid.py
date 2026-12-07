@@ -13,7 +13,6 @@ import jax.numpy as jnp
 
 from jaxtyping import Array, Float, UInt
 
-from typing import Self
 
 import equinox as eqx
 
@@ -45,7 +44,7 @@ class GridDomain(eqx.Module):
         cell_size: float | Float[Array, "..."],
         padding: int = 2,
         periodic_axes: tuple[bool, ...] | None = None,
-    ) -> Self:
+    ) -> "GridDomain":
         """
         Creates a GridState with zero-initialized stacks.
 
@@ -150,7 +149,7 @@ class GridArrays(eqx.Module):
     force_stack: Float[Array, "num_nodes dim"]
 
     @classmethod
-    def new(cls, grid_topology: GridDomain) -> Self:
+    def new(cls, grid_topology: GridDomain) -> "GridArrays":
         """
         Allocates fresh zero-filled buffers based on the GridDomain topology.
         """

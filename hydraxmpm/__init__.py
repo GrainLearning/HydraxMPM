@@ -15,7 +15,7 @@ Built with JAX.
 # ruff: noqa: F401
 from jaxtyping import install_import_hook
 
-hook = install_import_hook("hydraxmpm", "typeguard.typechecked")
+hook = install_import_hook("hydraxmpm", "beartype.beartype")
 
 from .solvers.solver import BaseSolverState
 
@@ -46,39 +46,64 @@ from .shapefunctions.mapping import InteractionCache, ShapeFunctionMapping
 from .constitutive_laws.constitutive_law import (
     ConstitutiveLawState,
     ConstitutiveLaw,
+    ConstitutiveParams,
+    MaterialParams,
 )
 
 # Incremental versions of constitutive laws
-from .constitutive_laws.newtonfluid import NewtonFluid, NewtonFluidState
-from .constitutive_laws.modifiedcamclay import ModifiedCamClay, ModifiedCamClayState
-from .constitutive_laws.linearelastic import LinearElasticLaw, LinearElasticState
-from .constitutive_laws.druckerprager import DruckerPrager, DruckerPragerState
-from .constitutive_laws.mu_i_explicit import MuIExplicit, MuIExplicitState
-
+from .constitutive_laws.newtonfluid import (
+    NewtonFluid,
+    NewtonFluidParams,
+    NewtonFluidState,
+)
+from .constitutive_laws.modifiedcamclay import (
+    ModifiedCamClay,
+    ModifiedCamClayParams,
+    ModifiedCamClayState,
+)
+from .constitutive_laws.linearelastic import (
+    LinearElasticLaw,
+    LinearElasticParams,
+    LinearElasticState,
+)
+from .constitutive_laws.druckerprager import (
+    DruckerPrager,
+    DruckerPragerParams,
+    DruckerPragerState,
+)
+from .constitutive_laws.mu_i_explicit import (
+    MuIExplicit,
+    MuIExplicitParams,
+    MuIExplicitState,
+)
 # Hyperelastic versions of some constitutive laws
-from .constitutive_laws.druckerprager_he import DruckerPragerHE, DruckerPragerHEState
+from .constitutive_laws.druckerprager_he import (
+    DruckerPragerHE,
+    DruckerPragerHEParams,
+    DruckerPragerHEState,
+)
 from .constitutive_laws.modifiedcamclay_he import (
     ModifiedCamClayHE,
+    ModifiedCamClayHEParams,
     ModifiedCamClayHEState,
 )
-from .constitutive_laws.linearelastic_he import LinearElasticHE, LinearElasticHEState
+from .constitutive_laws.linearelastic_he import (
+    LinearElasticHE,
+    LinearElasticHEParams,
+    LinearElasticHEState,
+)
 from .constitutive_laws.elasto_plastic_inertial_curved import (
     ElastoPlasticInertialCurvedState,
     ElastoPlasticInertialCurvedParams,
     ElastoPlasticInertialCurved,
 )
+from .constitutive_laws.eepi import EEPI
 
 # from .constitutive_laws.epi_v2 import (
 #     ElastoPlasticInertialCurvedState,
 #     ElastoPlasticInertialCurvedParams,
 #     ElastoPlasticInertialCurved,
 # )
-from .constitutive_laws.elasto_plastic_curved import (
-    ElastoPlasticCurvedState,
-    ElastoPlasticCurvedParams,
-    ElastoPlasticCurved,
-)
-
 # Incompressible version
 from .constitutive_laws.mu_i_incompressible import (
     MuI_IC,
@@ -97,6 +122,10 @@ from .forces.force import Force, BaseForceState
 from .forces.gravity import Gravity, GravityState
 
 from .forces.damping import Damping, DampingState
+
+from .forces.dirichlet_nodes import DirichletNodes
+
+from .forces.mirror_symmetry import MirrorSymmetry
 
 from .forces.gridcontact import GridContact
 

@@ -26,7 +26,7 @@ Explanation:
 import equinox as eqx
 import jax
 
-from typing import Self, Optional
+from typing import Optional
 
 from jaxtyping import Array, Float
 
@@ -89,7 +89,7 @@ class RigidMaterialPointState(BaseMaterialPointState):
         *,
         position_stack: Optional[Float[Array, "num_points dim"]] = None,
         normal_stack: Optional[Float[Array, "num_points dim"]] = None,
-    ) -> Self:
+    ) -> "RigidMaterialPointState":
         """Helper function to create RigidMaterialPointState with default values."""
         if position_stack is None:
             position_stack = jnp.array([[0.0, 0.0, 0.0]])
@@ -163,7 +163,7 @@ class MaterialPointState(BaseMaterialPointState):
         F_stack: Optional[Float[Array, "num_points 3 3"]] = None,
         store_F: bool = False,
         **kwargs,
-    ) -> Self:
+    ) -> "MaterialPointState":
         """Helper function to create MaterialPointState with default values."""
 
         if position_stack is None:

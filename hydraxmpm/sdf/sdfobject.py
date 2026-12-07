@@ -19,7 +19,7 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 from jaxtyping import Array, Float
-from typing import Optional, Self, Tuple
+from typing import Optional, Tuple
 
 from jaxtyping import Float, Array
 
@@ -63,7 +63,7 @@ class SDFObjectBase(eqx.Module):
         velocity: Optional[Float[Array, "dim"]] = None,
         angular_velocity: Optional[float | Float[Array, ""] | Float[Array, "3"]] = None,
         rotation: Optional[float | Float[Array, ""] | Float[Array, "4"]] = None,
-    ) -> Self:
+    ) -> SDFObjectState:
         """ Helper function to create default SDFObjectState """
         dim = center_of_mass.shape[0]
         if velocity is None:

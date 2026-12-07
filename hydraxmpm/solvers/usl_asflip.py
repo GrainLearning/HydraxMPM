@@ -14,7 +14,6 @@ Explanation:
     Additional features:
         - **AFLIP/APIC**: Preserves angular momentum and reduces dissipation compared to PIC.
         - **CFL Limiting**: Clamps particle velocity to a fraction of cell_size/dt.
-        - **Dynamic Alpha**: Blends FLIP/PIC based on particle support to prevent instability in empty cells.
         - **Position Correction**: Uses separate velocity fields for position update to avoid the "positional trap".
 
 
@@ -26,7 +25,7 @@ Explanation:
 
 import equinox as eqx
 
-from typing import Self, Tuple
+from typing import Tuple
 
 import jax.numpy as jnp
 
@@ -53,64 +52,8 @@ from jaxtyping import Float, Array
 
 from typing import Tuple, Optional
 
-from .usl import USLSolver
+from .usl import USLSolver, apply_fbar_correction_Bp
 import jax
-
-
-def apply_fbar_correction_Bp(
-    Bp: Float[Array, "num_points 3 3"],
-    intr_cache: InteractionCache,
-    intr_p_mass_stack: Float[Array, "num_intr"],
-    num_grid_nodes: int,
-    num_points: int,
-    dt: Float[Array, ""] | float,
-    dim: int = 2,
-    fbar_fraction: Float[Array, ""] | float = 0.9,
-) -> Float[Array, "num_points 3 3"]:
-    I = jnp.eye(3)
-    # 1. Local incremental Jacobian
-    F_inc_local = I - Bp * dt
-    if dim == 2:
-        F_inc_local = F_inc_local.at[:, 2, 2].set(1.0)
-    p_J_local = jnp.maximum(jnp.linalg.det(F_inc_local), 1e-6)
-
-    # 2. P2G: Scatter mass-weighted J
-    intr_J = p_J_local.at[intr_cache.point_ids].get()
-    node_weight = intr_cache.shape_vals * intr_p_mass_stack
-    weighted_J = node_weight * intr_J
-
-    node_J_num = jnp.zeros((num_grid_nodes,)).at[intr_cache.node_hashes].add(weighted_J)
-    node_mass = jnp.zeros((num_grid_nodes,)).at[intr_cache.node_hashes].add(node_weight)
-
-    # 3. Grid average (prevent 1.0 boundary dilution by setting 0 on empty nodes)
-    has_support = node_mass > 1e-6
-    node_J_avg = jnp.where(has_support, node_J_num / (node_mass + 1e-12), 0.0)
-
-    # 4. G2P: Gather smoothed J
-    p_J_bar = (
-        jnp.zeros((num_points,))
-        .at[intr_cache.point_ids]
-        .add(intr_cache.shape_vals * node_J_avg.at[intr_cache.node_hashes].get())
-    )
-    # For particles near boundaries where sum(N_I * node_J_avg) < local support, blend safely
-    p_J_bar = jnp.where(p_J_bar > 1e-6, p_J_bar, p_J_local)
-
-    # 5. Blend: target J
-    p_J_target = fbar_fraction * p_J_bar + (1.0 - fbar_fraction) * p_J_local
-
-    # 6. Compute Multiplier and Rescale Bp
-    multiplier = jnp.power(p_J_target / p_J_local, 1.0 / float(dim))
-
-    # Note: Bp = -L (compression positive convention)
-    # L_new = multiplier * L + (multiplier - 1)/dt * I
-    # => Bp_new = multiplier * Bp - (multiplier - 1)/dt * I
-    Bp_rescaled = (
-        multiplier[:, None, None] * Bp - ((multiplier - 1.0) / dt)[:, None, None] * I
-    )
-    if dim == 2:
-        Bp_rescaled = Bp_rescaled.at[:, 2, 2].set(0.0)
-
-    return Bp_rescaled
 
 
 class USLAFLIPState(BaseSolverState):
@@ -131,18 +74,20 @@ class USLAFLIP(USLSolver):
     Position Correction (Separable S-FLIP) uses beta_p which mixes the FLIP and PIC velocities
     specifically for the position update.
 
-    Dynamic Alpha reduces the FLIP component when particles have low grid support.
 
     CFL Limiting clamps particle velocities to a fraction of cell_size/dt to ensure stability.
 
     Attributes:
         alpha: Blending factor between PIC and FLIP updates
             (0.0 = pure PIC, 1.0 = pure FLIP; default 0.99).
-        use_dynamic_alpha: Enables dynamic alpha scaling based on particle support (default True).
         cfl_limit: Max fraction of cell_size per step (default 0.5)
         beta_min: Mixes FLIP/PIC based on particle support (minimum), for position update (default 1.0).
         beta_max: Mixes FLIP/PIC based on particle support (maximum), for position update (default 0.5).
         small_mass_cutoff: Prevents updates from grid to particles if masses are too small (default 1e-7).
+        use_delta_correction: Apply post-G2P particle shifting to reduce spatial
+            clumping (default False).
+        fbar_fraction: Fraction of nodally averaged incremental Jacobian used
+            for the deformation update (0 disables F-bar; default 0).
     """
 
     # FLIP/PIC blending ratio
@@ -168,8 +113,9 @@ class USLAFLIP(USLSolver):
 
     # Use exponential map for deformation gradient update instead of linearized update
     exponential_F: bool = eqx.field(static=True, default=False)
+    fbar_fraction: float = eqx.field(static=True, default=0.0)
 
-    def create_state(self, mp_state) -> Self:
+    def create_state(self, mp_state) -> USLAFLIPState:
         """Creates empty state with affine matrices"""
         return USLAFLIPState(Bp_stack=jnp.zeros((mp_state.num_points, 3, 3)))
 
@@ -187,7 +133,11 @@ class USLAFLIP(USLSolver):
         small_mass_cutoff: float = 1.0e-7,
         cfl_limit: float = 0.5,
         exponential_F: bool = False,
+        use_delta_correction: bool = False,
+        fbar_fraction: float = 0.0,
     ):
+        if not 0.0 <= fbar_fraction <= 1.0:
+            raise ValueError("fbar_fraction must be between 0 and 1")
         # FLIP/ PIC
         self.alpha = alpha
 
@@ -201,6 +151,8 @@ class USLAFLIP(USLSolver):
 
         # Deformation gradient update
         self.exponential_F = exponential_F
+        self.use_delta_correction = use_delta_correction
+        self.fbar_fraction = fbar_fraction
 
         # logic operations
         self.constitutive_laws = constitutive_laws
@@ -369,7 +321,7 @@ class USLAFLIP(USLSolver):
         dt,
         time,
     ):
-        """Grid to Particle Transfer (AFLIP/APIC with Position Correction and Dynamic Alpha)."""
+        """Grid to Particle Transfer (AFLIP/APIC with Position Correction )."""
 
         grids = list(sim_cache.grids)
         mp_states = list(world.material_points)
@@ -478,23 +430,38 @@ class USLAFLIP(USLSolver):
             if grid_cache.dim == 2:
                 p_Bp = p_Bp.at[:, 2, 2].set(0.0)
 
+            # F-bar changes the deformation increment, not the APIC affine
+            # velocity field stored for the next step's P2G transfer.
+            p_Bp_fbar = p_Bp
+            if self.fbar_fraction > 0.0:
+                p_Bp_fbar = apply_fbar_correction_Bp(
+                    p_Bp,
+                    intr_cache,
+                    mp_state.mass_stack.at[intr_cache.point_ids].get(),
+                    grid_cache.mass_stack.shape[0],
+                    mp_state.num_points,
+                    dt,
+                    dim=grid_cache.dim,
+                    fbar_fraction=self.fbar_fraction,
+                    exponential_F=self.exponential_F,
+                    small_mass_cutoff=self.small_mass_cutoff,
+                )
+
             # ==============================
             # Material point velocity update with FLIP/PIC blending
             # ==============================
 
-            # velocity fluctuation term for FLIP update
             vel_adj = mp_state.velocity_stack - p_vel
 
             p_velocity_next = p_vel_nt + self.alpha * vel_adj
-
             # ==============================
             # Material point velocity CFL clamping
             # ==============================
 
             # This is a regularization to prevent particles crossing >50% of a cell in one step
             max_speed = self.cfl_limit * grid_domain.cell_size / dt
-            speed = jnp.linalg.norm(p_velocity_next, axis=1, keepdims=True)
-            clamp_factor = jnp.minimum(1.0, max_speed / (speed + 1e-12))
+            speed = jnp.sqrt(jnp.sum(p_velocity_next**2, axis=1, keepdims=True) + 1e-12)
+            clamp_factor = jnp.minimum(1.0, max_speed / speed)
             p_velocity_next = p_velocity_next * clamp_factor
 
             # ==============================
@@ -505,10 +472,11 @@ class USLAFLIP(USLSolver):
 
             # 1. Kinematic increment
             if self.exponential_F:
-                F_inc = jax.scipy.linalg.expm(-p_Bp * dt)
+                F_inc = jax.scipy.linalg.expm(-p_Bp_fbar * dt)
             else:
-                F_inc = jnp.eye(3) - p_Bp * dt
+                F_inc = jnp.eye(3) - p_Bp_fbar * dt
 
+            # F_inc = jax.scipy.linalg.expm(-p_Bp * dt)
             if grid_cache.dim == 2:
                 F_inc = F_inc.at[:, 2, 2].set(1.0)
 

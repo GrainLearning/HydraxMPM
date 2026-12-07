@@ -1,0 +1,47 @@
+project_dir := source_directory()
+uv_root := project_dir / "../.."
+output_dir := project_dir / "output"
+
+
+default: help
+
+help:
+    just --justfile "{{project_dir}}/justfile" --list
+
+run study run_name *args:
+    uv run --project "{{uv_root}}" --extra full-cpu \
+        python "{{project_dir}}/CollapseRun.py" --study "{{study}}" --run-name "{{run_name}}" {{args}}
+
+sweep-resolution *args:
+    uv run --project "{{uv_root}}" --extra full-cpu \
+        python "{{project_dir}}/CollapseSweepResolution.py" {{args}}
+
+analysis-profiles study:
+    uv run --project "{{uv_root}}" --extra full-cpu \
+        python "{{project_dir}}/CollapseAnalysisProfiles.py" --study "{{study}}"
+
+analysis-inverse-plots study run_name *args:
+    JAX_PLATFORMS=cpu uv run --project "{{uv_root}}" --extra full-cpu \
+        python "{{project_dir}}/CollapseAnalysisInversePlots.py" \
+        --study "{{study}}" --run-name "{{run_name}}" {{args}}
+
+inverse-s1 *args:
+    uv run --project "{{uv_root}}" --extra full-cuda \
+        python "{{project_dir}}/CollapseInverse.py" s1 {{args}}
+
+inverse-s2 *args:
+    uv run --project "{{uv_root}}" --extra full-cuda \
+        python "{{project_dir}}/CollapseInverse.py" s2 {{args}}
+
+inverse-s3 *args:
+    uv run --project "{{uv_root}}" --extra full-cuda \
+        python "{{project_dir}}/CollapseInverse.py" s3 {{args}}
+
+paraview study run_name:
+    just --justfile "{{uv_root}}/justfile" paraview \
+        "{{output_dir}}/{{study}}/{{run_name}}/vtk"
+
+render study run_name *args:
+    uv run --project "{{uv_root}}" --extra full-cpu \
+        python "{{uv_root}}/scripts/render_scene.py" \
+        "{{output_dir}}/{{study}}/{{run_name}}" {{args}}

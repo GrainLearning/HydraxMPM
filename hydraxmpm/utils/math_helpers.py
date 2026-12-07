@@ -353,7 +353,7 @@ def get_KE_stack(masses, velocities):
     return vmap_get_KE(masses, velocities)
 
 
-def get_inertial_number(pressure, dgamma_dt, p_dia, rho_p):
+def get_inertial_number(pressure, dgamma_dt, grain_diameter, grain_density):
     """Get inertial number (e.g., mu(I) rheology).
 
     Microscopic pressure time scale over macroscopic shear rate timescale
@@ -363,22 +363,22 @@ def get_inertial_number(pressure, dgamma_dt, p_dia, rho_p):
     Args:
         pressure: hydrostatic pressure
         dgamma_dt: scalar shear strain rate
-        p_dia: particle diameter
-        rho_p: particle density [kg/m^3]
+        grain_diameter: particle diameter
+        grain_density: particle density [kg/m^3]
     """
     # Add small value to pressure to avoid sqrt(0) and division by zero
     p_safe = jnp.maximum(pressure, 1e-6)
-    return (dgamma_dt * p_dia) / jnp.sqrt(p_safe / rho_p)
+    return (dgamma_dt * grain_diameter) / jnp.sqrt(p_safe / grain_density)
 
 
-def get_inertial_number_stack(pressure_stack, dgamma_dt_stack, p_dia, rho_p):
+def get_inertial_number_stack(pressure_stack, dgamma_dt_stack, grain_diameter, grain_density):
     """Get the inertial number from a stack of pressures and shear strain rates."""
     vmap_get_inertial_number = jax.vmap(get_inertial_number, in_axes=(0, 0, None, None))
     return vmap_get_inertial_number(
         pressure_stack,
         dgamma_dt_stack,
-        p_dia,
-        rho_p,
+        grain_diameter,
+        grain_density,
     )
 
 

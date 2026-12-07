@@ -64,24 +64,24 @@ if model == Model.DRUCKER_PRAGER:
 
     density_stack = law_logic.give_density_stack(p_stack, density_ref_stack)
 
-    law_state = law_logic.create_state(
-        stress_stack=stress_stack,
-    )
+    law_state = law_logic.create_state_from_stress(stress_stack)
 elif model == Model.MODIFIED_CAM_CLAY:
     law_logic = hdx.ModifiedCamClayHE(
-        nu=0.3,
-        M=M,
-        lam=0.2,
-        kap=0.05,
-        N=float(v_0),
-        p_ref_model=1000.0,
+        params=hdx.ModifiedCamClayHEParams(
+            poisson_ratio=0.3,
+            M=M,
+            lam=0.2,
+            kap=0.05,
+            N=float(v_0),
+            p_ref_model=1000.0,
+        ),
         debug_convergence=True,
     )
 
-    density_stack = law_logic.give_density_stack(p_stack)
+    law_state = law_logic.create_state_from_stress(stress_stack)
 
-    law_state = law_logic.create_state(
-        stress_stack=stress_stack,
+    density_stack = law_logic.density_from_pressure(
+        p_stack, density_ref_stack, law_state=law_state
     )
 elif model == Model.MU_I:
     law_logic = hdx.MuI_LC(
@@ -96,31 +96,27 @@ elif model == Model.MU_I:
     law_state = law_logic.create_state()
 elif model == Model.NEWTON_FLUID:
     law_logic = hdx.NewtonFluid(
-        K=K,
-        viscosity=1e2,
-        beta=7.0,
+        params=hdx.NewtonFluidParams(
+            bulk_modulus=K,
+            viscosity=1e2,
+            beta=7.0,
+        )
     )
-    density_stack = law_logic.give_density_stack(p_stack, density_ref_stack)
+    density_stack = law_logic.density_from_pressure(p_stack, density_ref_stack)
 
     law_state = law_logic.create_state()
 elif model == Model.LINEAR_ELASTIC:
     law_logic = hdx.LinearElasticHE(
-        K=K,
-        nu=0.3,
+        params=hdx.LinearElasticHEParams(bulk_modulus=K, poisson_ratio=0.3),
     )
-    density_stack = law_logic.give_density_stack(p_stack, density_ref_stack)
-    law_state = law_logic.create_state(
-        stress_stack=stress_stack,
-    )
+    density_stack = law_logic.density_from_pressure(p_stack, density_ref_stack)
+    law_state = law_logic.create_state_from_stress(stress_stack)
 elif model == Model.LINEAR_ELASTIC:
     law_logic = hdx.LinearElasticHE(
-        K=K,
-        nu=0.3,
+        params=hdx.LinearElasticHEParams(bulk_modulus=K, poisson_ratio=0.3),
     )
-    density_stack = law_logic.give_density_stack(p_stack, density_ref_stack)
-    law_state = law_logic.create_state(
-        stress_stack=stress_stack,
-    )
+    density_stack = law_logic.density_from_pressure(p_stack, density_ref_stack)
+    law_state = law_logic.create_state_from_stress(stress_stack)
 
 elif model == Model.UNIFIED_MCC_INERTIAL:
     law_logic = hdx.UnifiedRM(

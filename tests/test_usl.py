@@ -43,7 +43,8 @@ def test_usl_step_2d():
     )
     
     # 3. Setup Constitutive Law
-    law = hdx.LinearElasticLaw(E=1000.0, nu=0.3)
+    params = hdx.LinearElasticParams(bulk_modulus=833.3333333333333, poisson_ratio=0.3)
+    law = hdx.LinearElasticLaw(params=params)
     law_state = law.create_state(mp_state)
     
     # 4. Setup Initial Grid State
@@ -205,7 +206,8 @@ def test_usl_step_2d():
 #     )
     
 #     # 3. Setup Constitutive Law
-#     law = hdx.LinearElasticLaw(E=1000.0, nu=0.3)
+#     params = hdx.LinearElasticParams(K=833.3333333333333, nu=0.3)
+#     law = hdx.LinearElasticLaw(params=params)
 #     law_state = law.create_state(mp_state)
     
 #     # 4. Setup Initial Grid State

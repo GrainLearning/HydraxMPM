@@ -2,7 +2,7 @@ import jax.numpy as jnp
 import equinox as eqx
 from .driver import ElementTestDriver
 import jax
-from typing import Optional
+from typing import Literal, Optional
 from jaxtyping import Float, Array
 
 
@@ -17,9 +17,15 @@ class TriaxialTest(eqx.Module):
     num_newton_iters: int = 20
     stride: int = 1
     start_static: bool = False
+    stress_control_measure: Literal["cauchy", "kirchhoff"] = eqx.field(
+        static=True, default="kirchhoff"
+    )
     """
     Positive axial strain means compression
-    
+
+    ``stress_control_measure`` selects the stress used by the drained
+    lateral-stress or constant-pressure controller. The constitutive state
+    remains stored in its native stress measure.
     """
 
     @property
@@ -66,18 +72,20 @@ class TriaxialTest(eqx.Module):
                     mp_out, _ = self.solver.step(mp, law, L, curr_dt)
 
                     tau = mp_out.stress_stack[0]
-
                     J = mp_out.volume_stack[0] / (mp_out.volume_ref_stack[0] + 1e-12)
+                    controlled_stress = (
+                        tau
+                        if self.stress_control_measure == "kirchhoff"
+                        else tau / J
+                    )
 
-                    sigma = tau / J
-
-                    sigma_xx = sigma[0, 0]
-                    mean_pressure = jnp.trace(sigma) / 3.0
+                    lateral_stress = controlled_stress[0, 0]
+                    mean_pressure = jnp.trace(controlled_stress) / 3.0
 
                     return jax.lax.cond(
                         self.is_p_constant,
                         lambda _: mean_pressure - self.confine,
-                        lambda _: sigma_xx - self.confine,
+                        lambda _: lateral_stress - self.confine,
                         operand=None,
                     )
 

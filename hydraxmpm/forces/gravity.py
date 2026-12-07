@@ -25,7 +25,7 @@ import jax
 import jax.numpy as jnp
 
 
-from typing import Self, Optional, Dict, Tuple, Callable, List, Any
+from typing import Optional, Dict, Tuple, Callable, List, Any
 import equinox as eqx
 
 
@@ -65,13 +65,13 @@ class Gravity(Force):
     f_idx: int = eqx.field(static=True, default=0)
 
     def __init__(
-        self: Self,
+        self,
         is_apply_on_grid: Optional[bool] = False,
         callback: Optional[Callable] = None,
         p_idx_list: list[int] = None,
         g_idx_list: list[int] = None,
         f_idx=0,
-    ) -> Self:
+    ) -> None:
         """Initialize Gravity force."""
 
         if g_idx_list is None:
@@ -86,7 +86,7 @@ class Gravity(Force):
         self.g_idx_list = g_idx_list
         self.p_idx_list = p_idx_list
 
-    def create_state(self: Self, gravity: Float[Array, "dim"]) -> GravityState:
+    def create_state(self, gravity: Float[Array, "dim"]) -> GravityState:
         """Helper function to create the state for the gravity force."""
         return GravityState(gravity=gravity)
 

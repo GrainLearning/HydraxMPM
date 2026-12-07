@@ -12,7 +12,7 @@ import jax
 import jax.numpy as jnp
 
 # import optimistix as optx
-from typing import Optional, Self, Tuple, Any
+from typing import Optional
 
 # Math utility functions
 from ..utils.math_helpers import (
@@ -37,6 +37,7 @@ import warnings
 from .constitutive_law import (
     ConstitutiveLawState,
     ConstitutiveLaw,
+    MaterialParams,
     Convergence,
     dummy_convergence,
 )
@@ -61,23 +62,23 @@ def get_nc_pressure_mcc(deps_p_v, cp, p_c_prev):
     return p_c_prev * jnp.exp(deps_p_v / cp)
 
 
-def get_s(deps_e_d, G, s_prev):
+def get_s(deps_e_d, shear_modulus, s_prev):
     """Compute deviatoric stress incrementally."""
-    return 2.0 * G * deps_e_d + s_prev
+    return 2.0 * shear_modulus * deps_e_d + s_prev
 
 
-def get_K(kap, p, K_min=None, K_max=None):
+def get_bulk_modulus(kap, p, bulk_modulus_min=None, bulk_modulus_max=None):
     """Get pressure dependent bulk modulus"""
     p = jnp.clip(p, 1.0, None)
-    K = (1.0 / kap) * (p)
-    K = jnp.clip(K, K_min, K_max)
-    return K
+    bulk_modulus = (1.0 / kap) * (p)
+    bulk_modulus = jnp.clip(bulk_modulus, bulk_modulus_min, bulk_modulus_max)
+    return bulk_modulus
 
 
-def get_G(nu, K):
+def get_shear_modulus(poisson_ratio, bulk_modulus):
     """Get shear modulus"""
-    G = (3 * (1 - 2 * nu) / (2 * (1 + nu))) * K
-    return G
+    shear_modulus = (3 * (1 - 2 * poisson_ratio) / (2 * (1 + poisson_ratio))) * bulk_modulus
+    return shear_modulus
 
 
 def get_v_ncl(p_c, p_ref_model, N, lam):
@@ -126,20 +127,20 @@ def get_eps_v_e(p, p_initial, kap):
     return kap * jnp.log(p / p_initial)
 
 
-def invert_stress(tau, p_ref_model, kap, nu):
+def invert_stress(tau, p_ref_model, kap, poisson_ratio):
 
     p = jnp.trace(tau) / 3.0
     s_tau = tau - p * jnp.eye(3)
 
     # non linear bulk and shear moduli
-    K = get_K(kap=kap, p=p)
-    G = get_G(nu=nu, K=K)
+    bulk_modulus = get_bulk_modulus(kap=kap, p=p)
+    shear_modulus = get_shear_modulus(poisson_ratio=poisson_ratio, bulk_modulus=bulk_modulus)
 
     # compute strains
 
     eps_v_e = get_eps_v_e(p, p_ref_model, kap)
 
-    eps_q_e_tensor = s_tau / (2.0 * G)
+    eps_q_e_tensor = s_tau / (2.0 * shear_modulus)
 
     # Total strain tensor
     eps_total = eps_q_e_tensor + (1.0 / 3.0) * eps_v_e * jnp.eye(3)
@@ -156,26 +157,29 @@ class ModifiedCamClayHEState(ConstitutiveLawState):
         return p_ref_model * jnp.exp(self.eps_v_p_stack / (lam - kap))
 
 
-class ModifiedCamClayHE(ConstitutiveLaw):
+class ModifiedCamClayHEParams(MaterialParams):
+    poisson_ratio: float | Float[Array, ""]
+    M: float | Float[Array, ""]
+    lam: float | Float[Array, ""]
+    kap: float | Float[Array, ""]
+    N: float | Float[Array, ""]
+    p_ref_model: float | Float[Array, ""] = 1_000.0
+    bulk_modulus_min: Optional[float | Float[Array, ""]] = None
+    bulk_modulus_max: Optional[float | Float[Array, ""]] = None
+    p_min_calc: float | Float[Array, ""] = 10.0
+    grain_density: float | Float[Array, ""] = 2650.0
+
+
+class ModifiedCamClayHE(
+    ConstitutiveLaw[ModifiedCamClayHEState, ModifiedCamClayHEState]
+):
     # Return mapping
     NUM_NEWTON_ITERS = 10
     NUM_RESIDUALS = 2
     NUM_UNKNOWNS = 2
 
-    nu: float | Float[Array, ""]
-    M: float | Float[Array, ""]
-    lam: float | Float[Array, ""]
-    kap: float | Float[Array, ""]
-    N: Optional[float | Float[Array, ""]] = None  # Specific volume at p=1 kPa on NCL
-    p_ref_model: float | Float[Array, ""] = 1_000.0  # 1 kPa
-
-    # Stability
-    K_min: Optional[float | Float[Array, ""]] = None
-    K_max: Optional[float | Float[Array, ""]] = None
-
-    p_min_calc: Optional[float | Float[Array, ""]] = 10.0
-
-    rho_p: Optional[float | Float[Array, ""]] = 2650.0
+    debug_convergence: bool = eqx.field(static=True, default=False)
+    params: ModifiedCamClayHEParams | MaterialParams
 
     # Derived
     _cp: float | Float[Array, ""]  # (Lambda - Kappa)
@@ -187,66 +191,81 @@ class ModifiedCamClayHE(ConstitutiveLaw):
     where pressure approaches zero. It ensures particles in a "vacuum" state have non-zero stiffness and can re-pressurize if compressed.
 
     Hypo elastic but avoids issues with large elastic strains
-    does not use objective stress rates 
+    does not use objective stress rates
 
-    (e.g., Hencky strains, incrementally)    
+    (e.g., Hencky strains, incrementally)
     """
 
     def __init__(
         self,
         *,
-        nu: float | Float[Array, ""],
-        M: float | Float[Array, ""],
-        lam: float | Float[Array, ""],
-        kap: float | Float[Array, ""],
-        N: float | Float[Array, ""],
-        p_ref_model: float | Float[Array, ""] = 1_000,  # 1 kPa
-        K_min: float | Float[Array, ""] = None,
-        K_max: float | Float[Array, ""] = None,
-        p_t: Optional[float | Float[Array, ""]] = 0.0,
-        p_min_calc: float | Float[Array, ""] = 10.0,
-        rho_p: Optional[float | Float[Array, ""]] = 2650.0,
+        params: ModifiedCamClayHEParams | MaterialParams,
         debug_convergence: bool = False,
     ):
-        # Model parameters, material properties
-        self.nu = nu
-        self.M = M
-        self.lam = lam
-        self.kap = kap
-        self.p_ref_model = p_ref_model
-        self.rho_p = rho_p
-        self.N = N
-
-        # stability
-        self.K_min = K_min
-        self.K_max = K_max
-        self.p_min_calc = p_min_calc
-
-        # derived
-        self._cp = lam - kap
-
+        self.params = params
+        self._cp = params.lam - params.kap
         self.debug_convergence = debug_convergence
 
     @classmethod
-    def give_N_from_density_ref_stack(cls, density_ref_stack, rho_p):
+    def give_N_from_density_ref_stack(cls, density_ref_stack, grain_density):
         """
         Assume all density_ref_stack corresponds to the same N,
-        and compute N from density_ref_stack and rho_p.
+        and compute N from density_ref_stack and grain_density.
 
         """
         # return float for user API
-        return rho_p / density_ref_stack
+        return grain_density / density_ref_stack
 
     def give_density_ref_stack(self):
-        return jnp.atleast_1d(self.rho_p / self.N)
+        return jnp.atleast_1d(self.params.grain_density / self.params.N)
 
-    def give_density_stack(self, p_stack, p_c_stack=None):
+    def specific_volume_from_density(self, density_stack):
+        """Return dimensionless granular specific volume grain_density / rho."""
+        return self.params.grain_density / jnp.maximum(density_stack, 1e-12)
 
-        if p_c_stack is None:
-            p_c_stack = p_stack
+    def density_from_specific_volume(self, specific_volume_stack):
+        """Return bulk density from dimensionless granular specific volume."""
+        return self.params.grain_density / jnp.maximum(specific_volume_stack, 1e-12)
 
-        v = get_v_sl(p_c_stack, p_stack, self.p_ref_model, self.N, self.lam, self.kap)
-        return self.rho_p / v
+    def density_from_pressure(self, pressure_stack, density_ref_stack, law_state=None):
+        """Return density on the swelling line for the current hardening state."""
+        del density_ref_stack
+        if law_state is None:
+            raise ValueError("ModifiedCamClayHE requires law_state for its EOS.")
+        p_c_stack = law_state.get_p_c(
+            self.params.lam,
+            self.params.kap,
+            self.params.p_ref_model,
+        )
+        specific_volume = get_v_sl(
+            p_c_stack,
+            pressure_stack,
+            self.params.p_ref_model,
+            self.params.N,
+            self.params.lam,
+            self.params.kap,
+        )
+        return self.density_from_specific_volume(specific_volume)
+
+    def pressure_from_density(self, density_stack, density_ref_stack, law_state=None):
+        """Return swelling-line pressure for the current hardening state."""
+        del density_ref_stack
+        if law_state is None:
+            raise ValueError("ModifiedCamClayHE requires law_state for its EOS.")
+        p_c_stack = law_state.get_p_c(
+            self.params.lam,
+            self.params.kap,
+            self.params.p_ref_model,
+        )
+        v_ncl = get_v_ncl(
+            p_c_stack,
+            self.params.p_ref_model,
+            self.params.N,
+            self.params.lam,
+        )
+        specific_volume = self.specific_volume_from_density(density_stack)
+        swelling_ratio = jnp.maximum(specific_volume / v_ncl, 1e-12)
+        return p_c_stack / swelling_ratio ** (1.0 / self.params.kap)
 
     def give_stress_stack(self, p_stack, p_c_stack=None, q_stack=None):
         """ "
@@ -260,7 +279,7 @@ class ModifiedCamClayHE(ConstitutiveLaw):
             # Elastic state, q=0
             q_stack = jnp.zeros_like(p_stack)
         else:
-            q_p_stack = get_qp_ys(p_c_stack, p_stack, self.M)
+            q_p_stack = get_qp_ys(p_c_stack, p_stack, self.params.M)
 
             q_calc_stack = q_p_stack * p_stack
 
@@ -274,71 +293,96 @@ class ModifiedCamClayHE(ConstitutiveLaw):
         )
         return stress_stack
 
-    def create_state(
+    def create_state_from_stress(
         self,
         stress_stack: Float[Array, "num_points 3 3"],
-        p_c_stack: Float[Array, "num_points"] = None,
+        p_c_stack: Float[Array, "num_points"] | None = None,
     ) -> ModifiedCamClayHEState:
-
+        """Initialize internal variables directly from a stress stack."""
         be_initial, p_stack = jax.vmap(invert_stress, in_axes=(0, None, None, None))(
-            stress_stack, self.p_ref_model, self.kap, self.nu
+            stress_stack,
+            self.params.p_ref_model,
+            self.params.kap,
+            self.params.poisson_ratio,
         )
 
-        # normally consolidated state
+        # normally consolidated state by default
         if p_c_stack is None:
             p_c_stack = p_stack
 
-        eps_v_p_stack = get_eps_v_p_hr(p_c_stack, self.p_ref_model, self._cp)
+        eps_v_p_stack = get_eps_v_p_hr(p_c_stack, self.params.p_ref_model, self._cp)
 
-        convergence = None
-        if self.debug_convergence:
-            jacobians = jnp.zeros(
-                (
-                    p_stack.shape[0],
-                    self.NUM_NEWTON_ITERS,
-                    self.NUM_UNKNOWNS,
-                    self.NUM_UNKNOWNS,
-                )
-            )
-            residuals = jnp.zeros(
-                (p_stack.shape[0], self.NUM_NEWTON_ITERS, self.NUM_RESIDUALS)
-            )
-            unknowns = jnp.zeros(
-                (p_stack.shape[0], self.NUM_NEWTON_ITERS, self.NUM_UNKNOWNS)
-            )
-
-            convergence = Convergence(
-                residuals=residuals,
-                unknowns=unknowns,
-                jacobians=jacobians,
-            )
+        convergence = dummy_convergence(
+            self.debug_convergence,
+            self.NUM_NEWTON_ITERS,
+            self.NUM_RESIDUALS,
+            self.NUM_UNKNOWNS,
+        )
 
         return ModifiedCamClayHEState(
-            be_stack=be_initial, eps_v_p_stack=eps_v_p_stack, convergence=convergence
+            be_stack=be_initial,
+            eps_v_p_stack=eps_v_p_stack,
+            convergence=convergence,
         )
 
-    def update(self, mp_state, law_state, dt):
+    def create_state(
+        self,
+        mp_state: MaterialPointState,
+        initial: ModifiedCamClayHEState | None = None,
+    ) -> ModifiedCamClayHEState:
+        """Create state from material-point stress and density.
 
-        stress_next_stack, be_next_stack, eps_v_p_next_stack, convergence = jax.vmap(
-            self._update_stress, in_axes=(0, 0, 0, 0, None)
-        )(
-            mp_state.F_inc_stack,
-            law_state.be_stack,
-            law_state.eps_v_p_stack,
-            mp_state.density_stack,
-            dt,
+        A complete state supplied through ``initial`` is used unchanged.
+        Otherwise, ``p_c`` is derived from the material-point pressure and
+        density (specific volume) by inverting the swelling line.
+        """
+        if initial is not None:
+            return initial
+
+        be_initial, p_stack = jax.vmap(invert_stress, in_axes=(0, None, None, None))(
+            mp_state.stress_stack,
+            self.params.p_ref_model,
+            self.params.kap,
+            self.params.poisson_ratio,
         )
 
-        new_mp = eqx.tree_at(lambda m: m.stress_stack, mp_state, stress_next_stack)
-        new_law = eqx.tree_at(
-            lambda l: (l.be_stack, l.eps_v_p_stack, l.convergence),
-            law_state,
-            (be_next_stack, eps_v_p_next_stack, convergence),
+        specific_volume_stack = self.specific_volume_from_density(
+            mp_state.density_stack
         )
 
-        return new_mp, new_law
+        numerator = self.params.N * (self.params.p_ref_model**self.params.lam)
+        denominator = specific_volume_stack * (p_stack**self.params.kap)
+        exponent = 1.0 / (self.params.lam - self.params.kap)
+        p_c_stack = (numerator / denominator) ** exponent
 
-    def _update_stress(self, F_inc, be_prev, eps_v_p_prev, rho, dt):
+        eps_v_p_stack = get_eps_v_p_hr(p_c_stack, self.params.p_ref_model, self._cp)
+
+        convergence = dummy_convergence(
+            self.debug_convergence,
+            self.NUM_NEWTON_ITERS,
+            self.NUM_RESIDUALS,
+            self.NUM_UNKNOWNS,
+        )
+
+        return ModifiedCamClayHEState(
+            be_stack=be_initial,
+            eps_v_p_stack=eps_v_p_stack,
+            convergence=convergence,
+        )
+
+    def _update_stress(
+        self,
+        F_inc: Float[Array, "3 3"],
+        stress_prev: Float[Array, "3 3"],
+        density: float | Float[Array, ""],
+        density_ref: float | Float[Array, ""],
+        state_prev: ModifiedCamClayHEState,
+        dt: float | Float[Array, ""],
+    ) -> tuple[Float[Array, "3 3"], ModifiedCamClayHEState]:
+        del stress_prev, density, density_ref, dt
+
+        be_prev = state_prev.be_stack
+        eps_v_p_prev = state_prev.eps_v_p_stack
 
         # Elastic predictor
         be_tr = F_inc @ be_prev @ F_inc.T
@@ -353,18 +397,20 @@ class ModifiedCamClayHE(ConstitutiveLaw):
 
         eps_e_v_tr = jnp.maximum(eps_e_v_tr, 0.0)
 
-        p_tr = get_pressure_from_eps_v_e(eps_e_v_tr, self.p_ref_model, self.kap)
+        p_tr = get_pressure_from_eps_v_e(
+            eps_e_v_tr, self.params.p_ref_model, self.params.kap
+        )
 
-        K_tr = get_K(self.kap, p_tr, self.K_min, self.K_max)
-        G_tr = get_G(self.nu, K_tr)
+        bulk_modulus_tr = get_bulk_modulus(self.params.kap, p_tr, self.params.bulk_modulus_min, self.params.bulk_modulus_max)
+        shear_modulus_tr = get_shear_modulus(self.params.poisson_ratio, bulk_modulus_tr)
 
-        s_tr = 2.0 * G_tr * eps_e_q_tr
+        s_tr = 2.0 * shear_modulus_tr * eps_e_q_tr
         sqrt_J2_tr = jnp.sqrt(jnp.maximum(0.5 * jnp.sum(s_tr**2), 1e-12))
         q_tr = jnp.sqrt(3.0) * sqrt_J2_tr
 
-        p_c_tr = get_p_c_from_eps_v_p(eps_v_p_prev, self.p_ref_model, self._cp)
+        p_c_tr = get_p_c_from_eps_v_p(eps_v_p_prev, self.params.p_ref_model, self._cp)
 
-        yf = yield_function(p_tr, p_c_tr, q_tr, self.M)
+        yf = yield_function(p_tr, p_c_tr, q_tr, self.params.M)
         is_ep = yf > 0.0
 
         def elastic_update():
@@ -388,45 +434,51 @@ class ModifiedCamClayHE(ConstitutiveLaw):
             # Here we have safe values to avoid nan during compile time
             safe_mask = lambda x, default: jnp.where(is_ep, x, default)
             q_tr_safe = safe_mask(q_tr, 1e-6)
-            u_p_c_prev = jnp.log(safe_mask(p_c_tr, self.p_min_calc))
+            u_p_c_prev = jnp.log(safe_mask(p_c_tr, self.params.p_min_calc))
 
             def residuals(sol, args):
                 pmulti, u_p_c = sol
                 p_c_next = jnp.exp(u_p_c)
 
-                eps_p_v_hr = get_eps_v_p_hr(p_c_next, self.p_ref_model, self._cp)
+                eps_p_v_hr = get_eps_v_p_hr(
+                    p_c_next, self.params.p_ref_model, self._cp
+                )
 
                 deps_p_v_hr = eps_p_v_hr - eps_v_p_prev
 
                 p_next = get_pressure_from_eps_v_e(
-                    eps_e_v_tr - deps_p_v_hr, self.p_ref_model, self.kap
+                    eps_e_v_tr - deps_p_v_hr, self.params.p_ref_model, self.params.kap
                 )
 
-                K_next = get_K(self.kap, p_next, self.K_min, self.K_max)
+                bulk_modulus_next = get_bulk_modulus(
+                    self.params.kap, p_next, self.params.bulk_modulus_min, self.params.bulk_modulus_max
+                )
 
-                G_next = get_G(self.nu, K_next)
+                shear_modulus_next = get_shear_modulus(self.params.poisson_ratio, bulk_modulus_next)
 
-                factor = 1 / (1 + 6.0 * G_next * pmulti)
+                factor = 1 / (1 + 6.0 * shear_modulus_next * pmulti)
 
                 s_next = s_tr * factor
 
                 q_next = q_tr_safe * factor
 
-                deps_v_p_fr = pmulti * (2.0 * p_next - p_c_next) * self.M**2
+                deps_v_p_fr = (
+                    pmulti * (2.0 * p_next - p_c_next) * self.params.M**2
+                )
 
-                yf_next = yield_function(p_next, p_c_next, q_next, self.M)
+                yf_next = yield_function(p_next, p_c_next, q_next, self.params.M)
 
                 # maybe volumetric strains need rescaling for the residuals?
                 # ... from tests, tests show that the residuals are very small,
                 #  so maybe not necessary
                 deps_scale = 1.0
 
-                yf_scale = K_tr
+                yf_scale = bulk_modulus_tr
                 R = jnp.array(
                     [yf_next / yf_scale, (deps_v_p_fr - deps_p_v_hr) / deps_scale]
                 )
 
-                aux = (p_next, s_next, G_next, K_next, eps_p_v_hr)
+                aux = (p_next, s_next, shear_modulus_next, bulk_modulus_next, eps_p_v_hr)
 
                 return R, aux
 
@@ -478,13 +530,15 @@ class ModifiedCamClayHE(ConstitutiveLaw):
 
             _, aux = residuals(x_final, None)
 
-            p_next, s_next, G_next, K_next, eps_p_v_hr = aux
+            p_next, s_next, shear_modulus_next, bulk_modulus_next, eps_p_v_hr = aux
 
-            eps_e_v_next = get_eps_v_e(p_next, self.p_ref_model, self.kap)
+            eps_e_v_next = get_eps_v_e(p_next, self.params.p_ref_model, self.params.kap)
 
-            K_next = get_K(self.kap, p_next, self.K_min, self.K_max)
-            G_next = get_G(self.nu, K_next)
-            eps_e_q_next = s_next / (2.0 * G_next)
+            bulk_modulus_next = get_bulk_modulus(
+                self.params.kap, p_next, self.params.bulk_modulus_min, self.params.bulk_modulus_max
+            )
+            shear_modulus_next = get_shear_modulus(self.params.poisson_ratio, bulk_modulus_next)
+            eps_e_q_next = s_next / (2.0 * shear_modulus_next)
 
             eps_e_next = eps_e_q_next + eps_e_v_next / 3.0
 
@@ -512,17 +566,24 @@ class ModifiedCamClayHE(ConstitutiveLaw):
                 ),
             ),
         )
-        return stress_next, be_next, eps_v_p_next, convergence
+
+        state_next = ModifiedCamClayHEState(
+            be_stack=be_next,
+            eps_v_p_stack=eps_v_p_next,
+            convergence=convergence,
+        )
+
+        return stress_next, state_next
 
     def get_dt_crit(
         self, mp_state: MaterialPointState, cell_size: float, alpha: float = 0.5
     ) -> Float[Array, ""]:
         density = mp_state.mass_stack / mp_state.volume_stack
-        p = jnp.maximum(mp_state.pressure_stack, self.p_min_calc)
-        K = get_K(self.kap, p, self.K_min, self.K_max)
-        G = get_G(self.nu, K)
+        p = jnp.maximum(mp_state.pressure_stack, self.params.p_min_calc)
+        bulk_modulus = get_bulk_modulus(self.params.kap, p, self.params.bulk_modulus_min, self.params.bulk_modulus_max)
+        shear_modulus = get_shear_modulus(self.params.poisson_ratio, bulk_modulus)
 
-        c_p = jnp.sqrt((K + (4.0 / 3.0) * G) / density)
+        c_p = jnp.sqrt((bulk_modulus + (4.0 / 3.0) * shear_modulus) / density)
         vel_mag = jnp.linalg.norm(mp_state.velocity_stack, axis=1)
         max_speed = jnp.max(c_p + vel_mag)
 
@@ -535,8 +596,8 @@ _helpers = (
     "get_pressure_mcc",
     "get_nc_pressure_mcc",
     "get_s",
-    "get_K",
-    "get_G",
+    "get_bulk_modulus",
+    "get_shear_modulus",
     "get_v_ncl",
     "get_v_f_kappa",
     "get_v_sl",
@@ -548,87 +609,3 @@ for _name in _helpers:
     _fn = globals().get(_name)
     if _fn is not None:
         setattr(ModifiedCamClayHE, _name, staticmethod(_fn))
-
-
-# def create_state_from_stress(
-#     self,
-#     p_stack: Float[Array, "num_points"],
-#     q_stack: Float[Array, "num_points"]
-# ) -> Tuple[ModifiedCamClayHEState, Float[Array, "num_points"]]:
-#     """
-#     Case 2: Critical/Limit State Initialization.
-#     We assume the current stress state (p, q) lies EXACTLY on the Yield Surface.
-#     We derive p_s and specific volume.
-#     """
-#     # 1. Solve for p_s from Yield Function
-#     # f = (q/M)^2 + (p - ps)^2 - ps^2 = 0gamma
-#     # This implies: p_s = p * [ (q/Mp)^2 + 1 ]
-
-#     q_p = q_stack / p_stack
-#     term = (q_p / self.M)**2 + 1.0
-#     p_c_stack = p_stack * term
-
-#     # 2. Derive Specific Volume
-#     # Since it's NC (on yield surface), we technically use the NCL at p_s
-#     # or the swelling line from p_s back to p. They meet at the yield surface.
-#     specific_volume_stack = get_v_sl(
-#         p_c_stack, p_stack, self.p_ref_model, self.N, self.lam, self.kap
-#     )
-
-#     density_stack = self.rho_p / specific_volume_stack
-
-#     eps_e = jnp.zeros((p_stack.shape[0], 3, 3))
-#     return ModifiedCamClayHEState(p_c_stack=p_c_stack, eps_e_stack=eps_e),density_stack
-
-# def create_state_from_density(
-#         self,
-#             p_stack: Float[Array, "num_points"],
-#             density_stack: Float[Array, "num_points"]
-#     ) -> Tuple[ModifiedCamClayHEState, Float[Array, "num_points"]]:
-#         """
-
-#         We know pressure and density (v). We derive the internal hardening state (p_s).
-
-#         WARNING: This can result in 'Impossible' states if (p, v) is outside the NCL.
-#         """
-#         specific_volume_stack = self.rho_p/density_stack
-
-#         # 1. Invert Swelling Line Equation to find p_s
-#         # v = v_csl * v_elas
-#         # v = [Gamma * (pref/ps)^lam] * [(ps/p)^kap]
-#         # v = Gamma * pref^lam * p^-kap * ps^(kap-lam)
-#         # ps^(lam-kap) = (Gamma * pref^lam * p^-kap) / v
-#         # Let A = lam - kap
-#         # ps = [ (Gamma * pref^lam) / (v * p^kap) ] ^ (1/A)
-
-#         numerator = self.N * (self.p_ref_model**self.lam)
-#         denominator = specific_volume_stack * (p_stack**self.kap)
-#         exponent = 1.0 / (self.lam - self.kap)
-
-#         p_c_stack = (numerator / denominator) ** exponent
-
-#         # 2. Validation / Clamping
-#         # In MCC, we usually assume the state is elastic or on yield surface.
-#         # If the derived p_s is such that the current p is way outside the yield surface (p > 2*p_s),
-#         # it means the provided density is "too loose" for this pressure under this model.
-#         # You might want to clamp p_s or warn.
-
-#         # Check yield condition for q=0 case: p must be <= 2*p_s
-#         # p_s_stack = jnp.maximum(p_s_stack, p_stack / 2.0)
-
-#         eps_e = jnp.zeros((p_stack.shape[0], 3, 3))
-
-#         # Return same specific volume back confirms it was used
-#         return ModifiedCamClayHEState(p_c_stack=p_c_stack, eps_e_stack=eps_e), specific_volume_stack
-
-# def create_state(
-#     self,
-#     mp_state: MaterialPointState =None,
-# ) -> ModifiedCamClayHEState:
-
-#     mcc_state,*_ = self.create_state_from_ocr(
-#         p_stack=mp_state.pressure_stack,
-#         ocr_stack =jnp.full((mp_state.position_stack.shape[0], 1.0))
-#     )
-
-#     return mcc_state

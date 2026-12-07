@@ -5,7 +5,7 @@
 
 # -*- coding: utf-8 -*-
 
-from typing import Tuple, Optional, Self
+from typing import Optional
 import equinox as eqx
 import jax
 import jax.numpy as jnp
@@ -14,31 +14,54 @@ from jaxtyping import Float, Array
 from .constitutive_law import (
     ConstitutiveLawState,
     ConstitutiveLaw,
+    MaterialParams,
     Convergence,
     dummy_convergence,
 )
 from ..material_points.material_points import MaterialPointState
-# from ..utils.math_helpers import (
-#     get_dev_strain,
-#     get_J2,
-#     get_volumetric_strain,
-#     get_pressure,
-#     get_dev_stress,
-#     get_sym_tensor,
-#     get_spin_tensor,
-#     get_jaumann_increment,
-#     get_inertial_number,
-#     inv_2x2_robust,
-# )
+
+
+@jax.custom_jvp
+def safe_eigh(A):
+    w, v = jnp.linalg.eigh(A)
+    return w, v
+
+
+@safe_eigh.defjvp
+def _safe_eigh_jvp(primals, tangents):
+    (A,) = primals
+    (dA,) = tangents
+    dA_sym = 0.5 * (dA + jnp.swapaxes(dA, -1, -2))
+    w, v = jnp.linalg.eigh(A)
+    vt_dA_v = jnp.matmul(jnp.swapaxes(v, -1, -2), jnp.matmul(dA_sym, v))
+    dw = jnp.diagonal(vt_dA_v, axis1=-2, axis2=-1)
+    diff = w[..., None, :] - w[..., :, None]
+
+    safe_diff = jnp.where(jnp.abs(diff) > 1e-12, diff, 1.0)
+    inv_diff = jnp.where(jnp.abs(diff) > 1e-12, 1.0 / safe_diff, 0.0)
+    eye_mask = 1.0 - jnp.eye(A.shape[-1], dtype=A.dtype)
+    F_mat = inv_diff * eye_mask
+    dv = jnp.matmul(v, F_mat * vt_dA_v)
+    return (w, v), (dw, dv)
 
 
 class DruckerPragerHEState(ConstitutiveLawState):
-    be_stack: Float[Array, "num_points 3 3"]
-    eps_v_pradhana_stack: Float[Array, "num_points"]
+    be_stack: Float[Array, "... 3 3"]
+    eps_v_pradhana_stack: Float[Array, "..."]
     convergence: Optional[Convergence] = None
 
 
-class DruckerPragerHE(ConstitutiveLaw):
+class DruckerPragerHEParams(MaterialParams):
+    bulk_modulus: float | Float[Array, ""]
+    poisson_ratio: float | Float[Array, ""]
+    M_csl: float | Float[Array, ""]
+    grain_density: float | Float[Array, ""] = 1.0
+    c0: float | Float[Array, ""] = 0.0
+    cohesion_factor: float | Float[Array, ""] = 1.0
+    density_cutoff: float | Float[Array, ""] = 1000.0
+
+
+class DruckerPragerHE(ConstitutiveLaw[DruckerPragerHEState, None]):
     """
     Non-associated Drucker-Prager model with linear hardening and
     isotropic linear elasticity. Follows return mapping algorithm described in [1].
@@ -52,49 +75,53 @@ class DruckerPragerHE(ConstitutiveLaw):
     NUM_RESIDUALS = 1
     NUM_UNKNOWNS = 1
 
-    K: float | Float[Array, ""]
-    G: float | Float[Array, ""]
-    rho_p: float | Float[Array, ""]
-    M_csl: float | Float[Array, ""]
+    params: DruckerPragerHEParams | MaterialParams
+    shear_modulus: float | Float[Array, ""]
+    debug_convergence: bool = eqx.field(static=True, default=False)
 
     def __init__(
         self,
         *,
-        K: float | Float[Array, ""],
-        nu: float | Float[Array, ""],
-        M_csl: float | Float[Array, ""],
-        rho_p: float | Float[Array, ""] = 1.0,
+        params: DruckerPragerHEParams | MaterialParams,
         debug_convergence: bool = False,
     ):
-        self.K = K
-        E = 3.0 * K * (1.0 - 2.0 * nu)
-        self.G = E / (2.0 * (1.0 + nu))
-        self.M_csl = M_csl
-
-        self.rho_p = rho_p
-
+        self.params = params
+        E = 3.0 * params.bulk_modulus * (1.0 - 2.0 * params.poisson_ratio)
+        self.shear_modulus = E / (2.0 * (1.0 + params.poisson_ratio))
         self.debug_convergence = debug_convergence
 
-    def give_v_ref_stack(self, density_ref_stack):
-        """Calculate reference specific volume v_ref = rho_p / rho_ref."""
-        return self.rho_p / density_ref_stack
+    def density_from_pressure(self, pressure_stack, density_ref_stack, law_state=None):
+        """Return density for the constant-bulk-modulus Hencky EOS."""
+        del law_state
+        return density_ref_stack * jnp.exp(pressure_stack / self.params.bulk_modulus)
 
-    def give_density_stack(
-        self,
-        p_stack,
-        density_ref_stack,
-    ):
-        """Get current density given current pressure and reference density."""
-        v_ref = self.rho_p / density_ref_stack
+    def pressure_from_density(self, density_stack, density_ref_stack, law_state=None):
+        """Return pressure for the constant-bulk-modulus Hencky EOS."""
+        del law_state
+        density_ratio = density_stack / jnp.maximum(density_ref_stack, 1e-12)
+        return self.params.bulk_modulus * jnp.log(jnp.maximum(density_ratio, 1e-12))
 
-        v = v_ref * jnp.exp(-p_stack / self.K)
+    def specific_volume_from_density(self, density_stack):
+        """Return dimensionless granular specific volume grain_density / rho."""
+        return self.params.grain_density / jnp.maximum(density_stack, 1e-12)
 
-        return self.rho_p / v
+    def density_from_specific_volume(self, specific_volume_stack):
+        """Return bulk density from dimensionless granular specific volume."""
+        return self.params.grain_density / jnp.maximum(specific_volume_stack, 1e-12)
 
     def create_state(
         self,
+        mp_state: MaterialPointState,
+        initial: None = None,
+    ) -> DruckerPragerHEState:
+        del initial
+        return self.create_state_from_stress(mp_state.stress_stack)
+
+    def create_state_from_stress(
+        self,
         stress_stack: Float[Array, "num_points 3 3"],
     ) -> DruckerPragerHEState:
+        """Initialize internal variables directly from a stress stack."""
 
         def invert_stress(tau):
 
@@ -102,8 +129,8 @@ class DruckerPragerHE(ConstitutiveLaw):
 
             s_tau = tau - p_tau * jnp.eye(3)
 
-            eps_v = p_tau / jnp.maximum(self.K, 1e-12)
-            eps_d = s_tau / jnp.maximum(2.0 * self.G, 1e-12)
+            eps_v = p_tau / jnp.maximum(self.params.bulk_modulus, 1e-12)
+            eps_d = s_tau / jnp.maximum(2.0 * self.shear_modulus, 1e-12)
 
             # Total strain tensor
             eps_total = eps_d + (1.0 / 3.0) * eps_v * jnp.eye(3)
@@ -142,39 +169,27 @@ class DruckerPragerHE(ConstitutiveLaw):
             eps_v_pradhana_stack=eps_v_init,
         )
 
-    def update(
+    def _update_stress(
         self,
-        mp_state: MaterialPointState,
-        law_state: DruckerPragerHEState,
+        F_inc: Float[Array, "3 3"],
+        stress_prev: Float[Array, "3 3"],
+        density: float | Float[Array, ""],
+        density_ref: float | Float[Array, ""],
+        state_prev: DruckerPragerHEState,
         dt: float | Float[Array, ""],
-    ) -> Tuple[MaterialPointState, DruckerPragerHEState]:
-        """Vectorized update."""
+    ) -> tuple[Float[Array, "3 3"], DruckerPragerHEState]:
+        del stress_prev, density_ref, dt
 
-        new_stress, new_be, new_eps_v_pradhana, convergence = jax.vmap(
-            self._update_stress, in_axes=(0, 0, 0, 0, None)
-        )(
-            mp_state.F_inc_stack,
-            law_state.be_stack,
-            law_state.eps_v_pradhana_stack,
-            mp_state.density_stack,
-            dt,
-        )
+        is_connected = density >= self.params.density_cutoff
+        F_inc_safe = jnp.where(is_connected, F_inc, jnp.eye(3))
+        be_prev = jnp.where(is_connected, state_prev.be_stack, jnp.eye(3))
+        eps_v_pradhana_prev = state_prev.eps_v_pradhana_stack
 
-        new_mp = eqx.tree_at(lambda m: m.stress_stack, mp_state, (new_stress))
-        new_law = eqx.tree_at(
-            lambda l: (l.be_stack, l.convergence, l.eps_v_pradhana_stack),
-            law_state,
-            (new_be, convergence, new_eps_v_pradhana),
-        )
+        cohesion_intercept = self.params.cohesion_factor * self.params.c0
+        cohesion_pressure = cohesion_intercept / jnp.maximum(self.params.M_csl, 1e-12)
+        be_tr = F_inc_safe @ be_prev @ F_inc_safe.T
 
-        return new_mp, new_law
-
-    def _update_stress(self, F_inc, be_prev, eps_v_pradhana_prev, rho, dt):
-
-        cohesion = 0.0
-        be_tr = F_inc @ be_prev @ F_inc.T
-
-        eigvals, V = jnp.linalg.eigh(be_tr)
+        eigvals, V = safe_eigh(0.5 * (be_tr + be_tr.T))
         eigvals = jnp.maximum(eigvals, 1e-12)
 
         # Hencky Strain (Compression Positive)
@@ -183,31 +198,29 @@ class DruckerPragerHE(ConstitutiveLaw):
         eps_e_q_tr = eps_e_tr - (eps_e_v_tr / 3.0)
 
         # Predictor Kirchhoff Stress
-        p_tr_raw = self.K * eps_e_v_tr
+        p_tr_raw = self.params.bulk_modulus * eps_e_v_tr
 
-        # p_tr = self.K * eps_e_v_tr
+        # p_tr = self.bulk_modulus * eps_e_v_tr
 
-        p_prad = self.K * eps_v_pradhana_prev
+        p_prad = self.params.bulk_modulus * eps_v_pradhana_prev
         # p_tr = p_tr_raw + p_prad
         p_tr = p_tr_raw
 
-        s_tr = 2.0 * self.G * eps_e_q_tr
+        s_tr = 2.0 * self.shear_modulus * eps_e_q_tr
 
-        sqrt_J2_tr = jnp.sqrt(jnp.maximum(0.5 * jnp.sum(s_tr**2), 1e-12))
+        sqrt_J2_tr = jnp.sqrt(0.5 * jnp.sum(s_tr**2) + 1e-12)
         q_tr = jnp.sqrt(3.0) * sqrt_J2_tr
 
         # Drucker-Prager Yield
-        yf = q_tr - self.M_csl * (p_tr + cohesion)
+        yf = q_tr - self.params.M_csl * p_tr - cohesion_intercept
 
         is_ep = yf > 0.0
         # is_tension = p_tr <= 1e-6
-        is_tension = p_tr <= -cohesion
+        is_tension = p_tr <= -cohesion_pressure
 
         def apex_projection():
-
-            p_target = cohesion
-
-            eps_v_pred_next = (p_target - p_tr_raw) / self.K
+            p_target = -cohesion_pressure
+            eps_v_pred_next = (p_target - p_tr_raw) / self.params.bulk_modulus
             convergence = None
             if self.debug_convergence:
                 convergence = dummy_convergence(
@@ -236,11 +249,11 @@ class DruckerPragerHE(ConstitutiveLaw):
 
         def pull_to_ys():
             # 1. Closed-form projection
-            # Since your residual was: res = (q_next - M_csl * (p_tr + cohesion))
+            # The yield surface has a cohesion-dependent q intercept.
             # The solution where res = 0 is simply:
-            q_next = self.M_csl * (p_tr + cohesion)
+            q_next = self.params.M_csl * p_tr + cohesion_intercept
 
-            # Ensure q_next is not negative (though p_tr + cohesion > 0 usually)
+            # Ensure q_next is not negative at the apex.
             q_next = jnp.maximum(q_next, 0.0)
 
             # 2. Scale the deviatoric stress
@@ -250,7 +263,9 @@ class DruckerPragerHE(ConstitutiveLaw):
 
             # 3. Update the elastic strains
             # Assuming p_tr remains constant (as in your Newton version)
-            eps_e_next = (s_next / (2.0 * self.G)) + (p_tr / (3.0 * self.K))
+            eps_e_next = (s_next / (2.0 * self.shear_modulus)) + (
+                p_tr / (3.0 * self.params.bulk_modulus)
+            )
 
             # 4. Reconstruct Stress and be
             stress_principal = s_next + p_tr
@@ -280,10 +295,10 @@ class DruckerPragerHE(ConstitutiveLaw):
 
         #     def residuals(x_vec):
         #         pmulti = x_vec[0]
-        #         q_next = q_tr - 3.0 * self.G * pmulti
+        #         q_next = q_tr - 3.0 * self.shear_modulus * pmulti
 
-        #         # res_yf = (q_next - self.M_csl * p_tr) / self.K
-        #         res_yf = (q_next - self.M_csl * (p_tr + cohesion)) / self.K
+        #         # res_yf = (q_next - self.M_csl * p_tr) / self.bulk_modulus
+        #         res_yf = (q_next - self.M_csl * (p_tr + cohesion)) / self.bulk_modulus
 
         #         return jnp.atleast_1d(res_yf), q_next
 
@@ -326,7 +341,7 @@ class DruckerPragerHE(ConstitutiveLaw):
 
         #     s_next = s_tr * (q_next / jnp.maximum(q_tr, 1e-12))
 
-        #     eps_e_next = (s_next / (2.0 * self.G)) + (p_tr / (3.0 * self.K))
+        #     eps_e_next = (s_next / (2.0 * self.shear_modulus)) + (p_tr / (3.0 * self.bulk_modulus))
 
         #     stress_principal = s_next + p_tr
         #     tau_next = (V * stress_principal) @ V.T
@@ -335,59 +350,33 @@ class DruckerPragerHE(ConstitutiveLaw):
 
         #     return tau_next, be_next, convergence
 
-        stress_next, be_next, eps_v_pradhana, convergence = jax.lax.cond(
+        stress_ep, be_ep, eps_v_pradhana, convergence = jax.lax.cond(
             is_tension,
             apex_projection,
             lambda: jax.lax.cond(is_ep, pull_to_ys, elastic_update),
         )
 
-        return stress_next, be_next, eps_v_pradhana, convergence
+        stress_next = jnp.where(is_connected, stress_ep, jnp.zeros((3, 3)))
+        be_next = jnp.where(is_connected, be_ep, jnp.eye(3))
+
+        state_next = DruckerPragerHEState(
+            be_stack=be_next,
+            eps_v_pradhana_stack=eps_v_pradhana,
+            convergence=convergence,
+        )
+        return stress_next, state_next
 
     def get_dt_crit(
         self, mp_state: MaterialPointState, cell_size: float, alpha: float = 0.5
     ):
         """Critical timestep for stability based on P-wave speed."""
-        rho_stack = mp_state.rho_stack
+        rho_stack = mp_state.density_stack
 
-        c_p = jnp.sqrt((self.K + (4.0 / 3.0) * self.G) / rho_stack)
+        c_p = jnp.sqrt(
+            (self.params.bulk_modulus + (4.0 / 3.0) * self.shear_modulus) / rho_stack
+        )
 
-        vel_mag = jnp.linalg.norm(mp_state.velocity_stack, axis=1)
+        vel_mag = jnp.sqrt(jnp.sum(mp_state.velocity_stack**2, axis=1) + 1e-12)
         max_speed = jnp.max(c_p + vel_mag)
 
         return (alpha * cell_size) / (max_speed + 1e-9)
-
-        # p_next = jnp.exp(u_p)
-
-        # factor = self.M_csl**2/ (self.M_csl**2 + 6.0 * self.G * pmulti)
-
-        # q_next = q_tr_safe * factor
-
-        # # deps_s_p = pmulti
-
-        # # deps_s_p_dt = deps_s_p / dt
-
-        # # I_p_next = get_plastic_inertial_number(
-        # #     jnp.maximum(p_next, 1_000), deps_s_p_dt, self.d, self.rho_p
-        # # )
-
-        # # dI = I_p_next - I_p_prev
-        # # I_p_next=0.0
-        # # I_p_prev =0.0
-        # # dI = I_p_next - I_p_prev
-
-        # # dI = 0.0
-
-        # # deps_p_v = - dI / self.I_v
-        # # deps_p_v = 0.0
-        # # eps_e_v = eps_e_v_tr - deps_p_v
-        # eps_e_v = eps_e_v_tr
-
-        # p_next_el = self.K * eps_e_v
-
-        # yf_next = q_next - self.M_csl * p_next
-
-        # R = jnp.array([yf_next, (jnp.log(p_next) - jnp.log(p_next_el)) ])
-
-        # I_p_next =0.0
-        # aux = (factor, I_p_next)
-        # return R, aux

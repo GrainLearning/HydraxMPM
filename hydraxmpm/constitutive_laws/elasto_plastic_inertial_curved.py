@@ -13,7 +13,7 @@ import jax
 import jax.numpy as jnp
 from jaxtyping import Float, Array
 
-from .constitutive_law import ConstitutiveLaw, ConstitutiveLawState
+from .constitutive_law import ConstitutiveLaw, ConstitutiveLawState, MaterialParams
 from ..material_points.material_points import MaterialPointState
 from ..utils.math_helpers import (
     get_dev_strain,
@@ -142,21 +142,21 @@ def get_v_R(*, params, R):
 ###########################################################################
 
 
-def get_K(*, params, p):
+def get_bulk_modulus(*, params, p):
     """Get pressure dependent bulk modulus"""
-    K = (p + params.p_v) / params.kap
-    # K = p/params.kap
-    return K
+    bulk_modulus = (p + params.p_v) / params.kap
+    # bulk_modulus = p/params.kap
+    return bulk_modulus
 
 
-def get_G(*, params, p):
+def get_shear_modulus(*, params, p):
     """Get shear modulus"""
 
-    C = 3 * (1 - 2 * params.nu) / (2 * (1 + params.nu))
+    C = 3 * (1 - 2 * params.poisson_ratio) / (2 * (1 + params.poisson_ratio))
 
-    K = (p + params.p_v) / params.kap
+    bulk_modulus = (p + params.p_v) / params.kap
 
-    return C * K
+    return C * bulk_modulus
 
 
 def get_eps_v_e(*, params, p):
@@ -168,13 +168,13 @@ def get_p_from_eps_v_e(*, params, eps_v_e):
     return params.p_v * jnp.exp(arg) - params.p_v
 
 
-def get_eps_q_e_tensor(*, s, G):
+def get_eps_q_e_tensor(*, s, shear_modulus):
     #  ε_qᵉ = s / (2G)
-    return s / (2.0 * G)
+    return s / (2.0 * shear_modulus)
 
 
-def get_s_from_eps_q_e_tensor(*, eps_q_e_tensor, G):
-    return 2.0 * G * eps_q_e_tensor
+def get_s_from_eps_q_e_tensor(*, eps_q_e_tensor, shear_modulus):
+    return 2.0 * shear_modulus * eps_q_e_tensor
 
 
 ###########################################################################
@@ -222,9 +222,9 @@ class Convergence(ConstitutiveLawState):
     jacobians: Float[Array, "..."]
 
 
-class ElastoPlasticInertialCurvedParams(eqx.Module):
+class ElastoPlasticInertialCurvedParams(MaterialParams):
     # Modified cam clay
-    nu: float | Float[Array, ""] = 0.25
+    poisson_ratio: float | Float[Array, ""] = 0.25
     M_csl: float | Float[Array, ""] = 1
     lam: float | Float[Array, ""] = 1
     kap: float | Float[Array, ""] = 0.5
@@ -243,7 +243,7 @@ class ElastoPlasticInertialCurvedParams(eqx.Module):
     R_ref: float | Float[Array, ""] = 1.0
 
     # particle properties
-    rho_p: float | Float[Array, ""] = 1.0
+    grain_density: float | Float[Array, ""] = 1.0
     d: float | Float[Array, ""] = 1.0
 
 
@@ -265,19 +265,19 @@ class ElastoPlasticInertialCurved(ConstitutiveLaw):
     NUM_RESIDUALS = 3
     NUM_UNKNOWNS = 3
     debug_convergence: bool = eqx.field(static=True, default=False)
-    params: ElastoPlasticInertialCurvedParams
+    params: ElastoPlasticInertialCurvedParams | MaterialParams
 
     def __init__(
         self,
         *,
-        params: ElastoPlasticInertialCurvedParams,
+        params: ElastoPlasticInertialCurvedParams | MaterialParams,
         debug_convergence: bool = False,
     ):
         self.params = params
         self.debug_convergence = debug_convergence
 
     def give_density_ref_stack(self):
-        return jnp.atleast_1d(self.params.rho_p / self.params.gamma)
+        return jnp.atleast_1d(self.params.grain_density / self.params.gamma)
 
     def give_density_stack(self, p_stack, p_s_stack=None, R_stack=None, I_p_stack=None):
 
@@ -302,7 +302,7 @@ class ElastoPlasticInertialCurved(ConstitutiveLaw):
 
         v = self.params.gamma * v_xi_lam * v_xi_kap * v_R
 
-        return self.params.rho_p / v
+        return self.params.grain_density / v
 
     # def give_stress_stack(
     #     self, p_stack, p_c_stack=None, R_stack=None, q_stack=None, I_p_stack=None
@@ -357,11 +357,11 @@ class ElastoPlasticInertialCurved(ConstitutiveLaw):
 
             # p = jnp.maximum(p,1e-10)
             # non linear bulk and shear moduli
-            G = get_G(params=self.params, p=p)
+            shear_modulus = get_shear_modulus(params=self.params, p=p)
 
             # compute strains
             eps_v_e = get_eps_v_e(params=self.params, p=p)
-            eps_q_e_tensor = s_tau / (2.0 * G)
+            eps_q_e_tensor = s_tau / (2.0 * shear_modulus)
 
             # Total strain tensor
             eps_total = eps_q_e_tensor + (1.0 / 3.0) * eps_v_e * jnp.eye(3)
@@ -502,11 +502,11 @@ class ElastoPlasticInertialCurved(ConstitutiveLaw):
 
         p_tr = get_p_from_eps_v_e(params=self.params, eps_v_e=eps_v_e_tr)
 
-        # G_tr = get_G(params=self.params, K=K_tr)
-        G_tr = get_G(params=self.params, p=p_tr)
+        # shear_modulus_tr = get_shear_modulus(params=self.params, bulk_modulus=bulk_modulus_tr)
+        shear_modulus_tr = get_shear_modulus(params=self.params, p=p_tr)
 
         # sₜᵣ = 2Gₜᵣ · ε_qᵉₜᵣ
-        s_tr = get_s_from_eps_q_e_tensor(eps_q_e_tensor=eps_q_e_tr, G=G_tr)
+        s_tr = get_s_from_eps_q_e_tensor(eps_q_e_tensor=eps_q_e_tr, shear_modulus=shear_modulus_tr)
 
         # J₂ = 0.5 sₜᵣ : sₜᵣ
         sqrt_J2_tr = jnp.sqrt(jnp.maximum(0.5 * jnp.sum(s_tr**2), 1e-30))
@@ -623,20 +623,20 @@ class ElastoPlasticInertialCurved(ConstitutiveLaw):
 
                 q_next = jnp.minimum(q_tr, q_yield)
 
-                G_next = get_G(params=self.params, p=p_next)
+                shear_modulus_next = get_shear_modulus(params=self.params, p=p_next)
                 s_next = s_tr * q_next / q_tr_safe
 
                 ########################################
                 # residual quantities
                 ########################################
 
-                deps_q_p_required = (q_tr_safe - q_next) / (3.0 * G_next)
+                deps_q_p_required = (q_tr_safe - q_next) / (3.0 * shear_modulus_next)
 
                 deps_q_p_rate = (I_p_next * dt / self.params.d) * jnp.sqrt(
-                    (p_s_next + 1e-22) / self.params.rho_p
+                    (p_s_next + 1e-22) / self.params.grain_density
                 )
 
-                deps_q_scale = jnp.maximum(q_tr_safe / (3.0 * G_next), 1e-12)
+                deps_q_scale = jnp.maximum(q_tr_safe / (3.0 * shear_modulus_next), 1e-12)
 
                 R1 = (deps_q_p_rate - deps_q_p_required) / deps_q_scale
 
@@ -736,11 +736,11 @@ class ElastoPlasticInertialCurved(ConstitutiveLaw):
             eps_v_p_mcc_next, eps_v_p_R_next, eps_v_p_inert_next = x_final
 
             p_next, s_next = aux
-            G_next = get_G(params=self.params, p=p_next)
+            shear_modulus_next = get_shear_modulus(params=self.params, p=p_next)
 
             eps_e_v_next = get_eps_v_e(params=self.params, p=p_next)
             eps_e_v_next = jnp.maximum(eps_e_v_next, 0.0)
-            eps_e_q_next = s_next / (2.0 * G_next)
+            eps_e_q_next = s_next / (2.0 * shear_modulus_next)
             eps_e_next = eps_e_q_next + eps_e_v_next / 3.0
 
             stress_principal = s_next + p_next
@@ -829,13 +829,13 @@ for _name in _helpers:
     #     p_tr = get_p_from_eps_v_e(params=self.params, eps_v_e=eps_v_e_tr)
     #
     #     # Kₜᵣ = p̂ₜᵣ / κ, Gₜᵣ = [3(1 - 2ν) / 2(1 + ν)] · Kₜᵣ
-    #     K_tr = get_K(params=self.params, p=p_tr)
+    #     bulk_modulus_tr = get_bulk_modulus(params=self.params, p=p_tr)
     #
-    #     # G_tr = get_G(params=self.params, K=K_tr)
-    #     G_tr = get_G(params=self.params, p=p_tr)
+    #     # shear_modulus_tr = get_shear_modulus(params=self.params, bulk_modulus=bulk_modulus_tr)
+    #     shear_modulus_tr = get_shear_modulus(params=self.params, p=p_tr)
     #
     #     # sₜᵣ = 2Gₜᵣ · ε_qᵉₜᵣ
-    #     s_tr = get_s_from_eps_q_e_tensor(eps_q_e_tensor=eps_q_e_tr, G=G_tr)
+    #     s_tr = get_s_from_eps_q_e_tensor(eps_q_e_tensor=eps_q_e_tr, shear_modulus=shear_modulus_tr)
     #
     #     # J₂ = 0.5 sₜᵣ : sₜᵣ
     #     sqrt_J2_tr = jnp.sqrt(jnp.maximum(0.5 * jnp.sum(s_tr**2), 1e-30))
@@ -953,20 +953,20 @@ for _name in _helpers:
     #
     #             q_next = jnp.minimum(q_tr, q_yield)
     #
-    #             G_next = get_G(params=self.params, p=p_next)
+    #             shear_modulus_next = get_shear_modulus(params=self.params, p=p_next)
     #             s_next = s_tr * q_next / q_tr_safe
     #
     #             ########################################
     #             # residual quantities
     #             ########################################
     #
-    #             deps_q_p_required = (q_tr_safe - q_next) / (3.0 * G_next)
+    #             deps_q_p_required = (q_tr_safe - q_next) / (3.0 * shear_modulus_next)
     #
     #             deps_q_p_rate = (I_p_next * dt / self.params.d) * jnp.sqrt(
-    #                 (p_s_next + 1e-22) / self.params.rho_p
+    #                 (p_s_next + 1e-22) / self.params.grain_density
     #             )
     #
-    #             deps_q_scale = jnp.maximum(q_tr_safe / (3.0 * G_next), 1e-12)
+    #             deps_q_scale = jnp.maximum(q_tr_safe / (3.0 * shear_modulus_next), 1e-12)
     #
     #             R1 = (deps_q_p_rate - deps_q_p_required) / deps_q_scale
     #
@@ -1102,13 +1102,13 @@ for _name in _helpers:
     #
     #         p_next, s_next = aux
     #
-    #         K_next = get_K(params=self.params, p=p_next)
+    #         bulk_modulus_next = get_bulk_modulus(params=self.params, p=p_next)
     #
-    #         # G_next = get_G(params=self.params, K=K_next)
-    #         G_next = get_G(params=self.params, p=p_next)
+    #         # shear_modulus_next = get_shear_modulus(params=self.params, bulk_modulus=bulk_modulus_next)
+    #         shear_modulus_next = get_shear_modulus(params=self.params, p=p_next)
     #
     #         eps_e_v_next = get_eps_v_e(params=self.params, p=p_next)
-    #         eps_e_q_next = s_next / (2.0 * G_next)
+    #         eps_e_q_next = s_next / (2.0 * shear_modulus_next)
     #         eps_e_next = eps_e_q_next + eps_e_v_next / 3.0
     #
     #         stress_principal = s_next + p_next

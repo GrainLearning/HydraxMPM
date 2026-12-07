@@ -89,7 +89,8 @@ grid_id = sim_builder.add_grid(
     origin=origin, end=(1.0, 1.0), cell_size=cell_size, padding=2
 )
 
-law_id = sim_builder.add_constitutive_law(law=hdx.LinearElasticLaw(E=1000.0, nu=0.3))
+params = hdx.LinearElasticParams(bulk_modulus=833.3333333333333, poisson_ratio=0.3)
+law_id = sim_builder.add_constitutive_law(law=hdx.LinearElasticLaw(params=params))
 
 body_id = sim_builder.couple(shapefunction="linear")
 

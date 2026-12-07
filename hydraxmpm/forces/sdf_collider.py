@@ -12,7 +12,7 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 from jaxtyping import Array, Float
-from typing import Self, Optional
+from typing import Optional
 
 from jaxtyping import Float, Array
 
@@ -117,7 +117,7 @@ class SDFCollider(Force):
         self.gap = gap
         self.base_friction = friction
 
-    def create_state(self) -> Self:
+    def create_state(self) -> SDFColliderState:
         return SDFColliderState()
 
     def apply_grid_moments(
@@ -143,9 +143,9 @@ class SDFCollider(Force):
             node_geom = sim_cache.node_geoms[(g_idx, self.sdf_idx)]
 
             # Get current  grid velocity
-            inv_mass = jnp.where(
-                grid_cache.mass_stack > 1e-14, 1.0 / grid_cache.mass_stack, 0.0
-            )
+            has_mass = grid_cache.mass_stack > 1e-7
+            safe_mass = jnp.where(has_mass, grid_cache.mass_stack, 1.0)
+            inv_mass = jnp.where(has_mass, 1.0 / safe_mass, 0.0)
             vel = grid_cache.moment_nt_stack * inv_mass[:, None]
 
             # Compute quantities from SDF object

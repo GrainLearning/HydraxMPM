@@ -22,6 +22,10 @@ from ..forces.sdf_collider import SDFCollider
 
 from ..forces.damping import Damping
 
+from ..forces.dirichlet_nodes import DirichletNodes
+
+from ..forces.mirror_symmetry import MirrorSymmetry
+
 from ..forces.force import BaseForceState, Force
 
 from ..constitutive_laws.constitutive_law import (
@@ -31,9 +35,10 @@ from ..constitutive_laws.constitutive_law import (
 from ..constitutive_laws.linearelastic import LinearElasticLaw
 from ..constitutive_laws.newtonfluid import NewtonFluid
 from ..constitutive_laws.mu_i_incompressible import MuI_IC, MuIIncompressibleState
-from ..constitutive_laws.mu_i_explicit import MuIExplicit, MuIExplicitState
+from ..constitutive_laws.mu_i_explicit import MuIExplicit
+from ..constitutive_laws.eepi import EEPI
 
-from typing import List, Tuple, Optional, Any, Dict, Callable
+from typing import List, Tuple, Optional, Any, Dict, Callable, Literal
 
 
 from ..solvers.coupling import BodyCoupling
@@ -157,6 +162,16 @@ class SimBuilder:
         elif isinstance(law, MuI_IC) and law_state is None:
             law_state = law.create_state_from_pressure(
                 pressure_stack=law_kwargs.get("pressure_stack", None)
+            )
+        elif isinstance(law, EEPI) and law_state is None:
+            stress_stack = law_kwargs.get("stress_stack")
+            if stress_stack is None:
+                raise ValueError("EEPI requires stress_stack or an explicit law_state.")
+            law_state = law.create_state(
+                stress_stack=stress_stack,
+                p_s_stack=law_kwargs.get("p_s_stack"),
+                R_stack=law_kwargs.get("R_stack"),
+                I_p_stack=law_kwargs.get("I_p_stack"),
             )
 
         elif isinstance(law, LinearElasticLaw):
@@ -311,6 +326,69 @@ class SimBuilder:
         f_idx = self.force_logics.add(damping_force)
         self.force_states.append(damping_force.create_state(alpha=alpha))
 
+        return f_idx
+
+    def add_dirichlet_nodes(
+        self,
+        *,
+        axis: int,
+        location: float,
+        components: tuple[bool, ...],
+        velocity: tuple[float, ...] | None = None,
+        g_idx_list: Optional[List[int]] = None,
+        tolerance: float = 1.0e-7,
+        selector: Literal["equal", "less_equal", "greater_equal"] = "equal",
+    ) -> int:
+        """Prescribe velocity components on a grid row or coordinate half-space."""
+        g_idx_list = (
+            list(range(len(self.grid_domains))) if g_idx_list is None else g_idx_list
+        )
+        constraint = DirichletNodes(
+            axis=axis,
+            location=location,
+            components=components,
+            velocity=velocity,
+            g_idx_list=g_idx_list,
+            tolerance=tolerance,
+            selector=selector,
+            f_idx=len(self.force_logics),
+        )
+        f_idx = self.force_logics.add(constraint)
+        self.force_states.append(constraint.create_state())
+        return f_idx
+
+    def add_mirror_symmetry(
+        self,
+        *,
+        axes: tuple[int, ...],
+        locations: tuple[float, ...],
+        stage: Literal["fold", "fill"],
+        g_idx_list: Optional[List[int]] = None,
+        p_idx_list: Optional[List[int]] = None,
+        ghost_rows: int = 2,
+    ) -> int:
+        """Add one stage of reflective symmetry planes.
+
+        Register ``stage="fold"`` before every other grid force and
+        ``stage="fill"`` after every other grid force (forces run in
+        registration order).
+        """
+        g_idx_list = (
+            list(range(len(self.grid_domains))) if g_idx_list is None else g_idx_list
+        )
+        p_idx_list = (
+            list(range(len(self.particle_states))) if p_idx_list is None else p_idx_list
+        )
+        symmetry = MirrorSymmetry(
+            axes=axes,
+            locations=locations,
+            stage=stage,
+            g_idx_list=g_idx_list,
+            p_idx_list=p_idx_list,
+            ghost_rows=ghost_rows,
+        )
+        f_idx = self.force_logics.add(symmetry)
+        self.force_states.append(symmetry.create_state())
         return f_idx
 
     def set_solver(
@@ -475,6 +553,7 @@ class SimBuilder:
                 sdf_idx=sdf_idx,
                 g_idx_list=g_idx_list,
                 gap=gap,
+                friction=friction,
         )
 
         f_idx = self.force_logics.add(sdf_collider)

@@ -13,7 +13,7 @@ import jax
 import jax.numpy as jnp
 
 
-from typing import Self, Optional, Dict, Tuple, Callable, List, Any
+from typing import Optional, Dict, Tuple, Callable, List, Any
 import equinox as eqx
 
 
@@ -43,12 +43,12 @@ class Damping(Force):
     f_idx: int = eqx.field(static=True, default=0)
 
     def __init__(
-        self: Self,
+        self,
         is_apply_on_grid: bool = True,
         p_idx_list: list[int] = None,
         g_idx_list: list[int] = None,
         f_idx=0,
-    ) -> Self:
+    ) -> None:
         if g_idx_list is None: g_idx_list = [0]
         if p_idx_list is None: p_idx_list = [0]
 
@@ -58,7 +58,7 @@ class Damping(Force):
         self.p_idx_list = p_idx_list
 
 
-    def create_state(self: Self, alpha: float) -> DampingState:
+    def create_state(self, alpha: float) -> DampingState:
         """Helper function to create the state for the damping force."""
         return DampingState(alpha=jnp.array(alpha))
 

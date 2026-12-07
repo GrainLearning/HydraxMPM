@@ -20,7 +20,7 @@ Explanation:
 
 import equinox as eqx
 
-from typing import Self, Tuple, List, Optional, Dict
+from typing import Tuple, List, Optional, Dict
 
 import jax.numpy as jnp
 import jax
@@ -46,6 +46,107 @@ from ..sdf.sdfobject import SDFObjectBase, SDFObjectState
 from ..grid.grid import GridDomain, GridArrays
 
 from ..utils.math_helpers import get_pressure
+
+
+def apply_fbar_correction_Bp(
+    Bp,
+    intr_cache,
+    intr_p_mass_stack,
+    num_grid_nodes,
+    num_points,
+    dt,
+    dim,
+    fbar_fraction=0.9,
+    exponential_F=False,
+    small_mass_cutoff=1e-7,
+):
+    """Smooth incremental volume change while preserving the deviatoric Bp.
+
+    ``Bp`` is the compression-positive negative velocity gradient. For the
+    exponential update, its trace determines the exact incremental Jacobian.
+    For the linear update, a scalar trace shift is solved against det(I-Bp dt).
+    The correction is applied to the particle deformation update, not P2G.
+    """
+    if dim not in (2, 3):
+        raise ValueError("F-bar supports only 2D and 3D")
+    if not 0.0 <= fbar_fraction <= 1.0:
+        raise ValueError("fbar_fraction must be between 0 and 1")
+
+    I_dim = jnp.diag(jnp.array([1.0, 1.0, float(dim == 3)], dtype=Bp.dtype))
+    if exponential_F:
+        delta_local = jnp.expm1(-jnp.trace(Bp * I_dim, axis1=1, axis2=2) * dt)
+        J_local = 1.0 + delta_local
+    else:
+        A = jnp.eye(3, dtype=Bp.dtype) - Bp * dt
+        if dim == 2:
+            A = A.at[:, 2, 2].set(1.0)
+        J_local = jnp.linalg.det(A)
+        delta_local = J_local - 1.0
+
+    node_weight = intr_cache.shape_vals * intr_p_mass_stack
+    node_mass = (
+        jnp.zeros((num_grid_nodes,), dtype=Bp.dtype)
+        .at[intr_cache.node_hashes]
+        .add(node_weight)
+    )
+    node_delta = (
+        jnp.zeros((num_grid_nodes,), dtype=Bp.dtype)
+        .at[intr_cache.node_hashes]
+        .add(node_weight * delta_local.at[intr_cache.point_ids].get())
+    )
+    supported = node_mass > small_mass_cutoff
+    node_delta_avg = jnp.where(
+        supported, node_delta / jnp.maximum(node_mass, 1e-30), 0.0
+    )
+    gathered_delta = (
+        jnp.zeros((num_points,), dtype=Bp.dtype)
+        .at[intr_cache.point_ids]
+        .add(intr_cache.shape_vals * node_delta_avg.at[intr_cache.node_hashes].get())
+    )
+    support = (
+        jnp.zeros((num_points,), dtype=Bp.dtype)
+        .at[intr_cache.point_ids]
+        .add(
+            intr_cache.shape_vals
+            * supported.astype(Bp.dtype).at[intr_cache.node_hashes].get()
+        )
+    )
+    delta_bar = jnp.where(
+        support > 0.0,
+        gathered_delta / jnp.maximum(support, 1e-30),
+        delta_local,
+    )
+    delta_change = fbar_fraction * (delta_bar - delta_local)
+    J_target = J_local + delta_change
+    valid = (J_local > 0.0) & (J_target > 0.0)
+
+    if exponential_F:
+        safe_relative_change = jnp.where(
+            valid, delta_change / jnp.maximum(J_local, 1e-30), 0.0
+        )
+        trace_shift = jnp.log1p(safe_relative_change) / (dim * dt)
+    else:
+        # Solve det(A + q I_dim) = J_target, where q = trace_shift * dt.
+        # Newton starts at q=0; ordinary explicit steps have A near identity.
+        q = jnp.zeros_like(J_local)
+        for _ in range(6):
+            M = A + q[:, None, None] * I_dim
+            det_M = jnp.linalg.det(M)
+            tr_M = jnp.trace(M * I_dim, axis1=1, axis2=2)
+            if dim == 2:
+                derivative = tr_M
+            else:
+                tr_M2 = jnp.trace((M @ M) * I_dim, axis1=1, axis2=2)
+                derivative = 0.5 * (tr_M**2 - tr_M2)
+            safe_derivative = jnp.where(jnp.abs(derivative) > 1e-12, derivative, 1.0)
+            q = q + jnp.where(valid, (J_target - det_M) / safe_derivative, 0.0)
+        trace_shift = q / dt
+
+    corrected = Bp - trace_shift[:, None, None] * I_dim
+    corrected = jnp.where(valid[:, None, None], corrected, Bp)
+    if dim == 2:
+        corrected = corrected.at[:, 2, 2].set(0.0)
+    return corrected
 
 
 def apply_delta_correction(
@@ -109,16 +210,23 @@ def apply_delta_correction(
     # Shift vector: \delta x_p = -b0 * \nabla_{x_p} ||[E]||_2^2
     delta_x = -b0 * p_grad_E
 
-    # 4. Apply shift and clamp to domain boundaries
+    # 4. Apply shift, wrapping periodic axes and limiting non-periodic axes
     new_positions = mp_state.position_stack + delta_x
 
-    # Keep particles inside grid boundaries (padding by half a cell size)
     origin = jnp.asarray(domain.origin, dtype=new_positions.dtype)
+    end = jnp.asarray(domain.end, dtype=new_positions.dtype)
     grid_size = jnp.asarray(domain.grid_size, dtype=new_positions.dtype)
+    periodic_axes = jnp.asarray(domain.periodic_axes, dtype=bool)
 
     min_bound = origin + 0.5 * domain.cell_size
     max_bound = origin + (grid_size - 0.5) * domain.cell_size
-    new_positions = jnp.clip(new_positions, min_bound, max_bound)
+    clipped_positions = jnp.clip(new_positions, min_bound, max_bound)
+    wrapped_positions = jnp.mod(new_positions - origin, end - origin) + origin
+    new_positions = jnp.where(
+        periodic_axes[None, :],
+        wrapped_positions,
+        clipped_positions,
+    )
 
     return new_positions, total_error_norm_sq
 
@@ -181,9 +289,13 @@ class USLSolver(BaseSolver):
         couplings: Defines how material connect to the spaces.
         constitutive_laws: Tuple of ConstitutiveLaw instances for material behavior.
         forces: Tuple of Force instances applied during simulation.
+        fbar_fraction: Fraction of nodally averaged incremental Jacobian used
+            for the deformation update (0 disables F-bar; default 0).
     """
 
     alpha: float = eqx.field(static=True)
+    use_delta_correction: bool = eqx.field(static=False)
+    fbar_fraction: float = eqx.field(static=True)
 
     grid_domains: Tuple[GridDomain, ...] = eqx.field(static=True)
 
@@ -207,13 +319,19 @@ class USLSolver(BaseSolver):
         forces: Optional[Tuple[Force, ...]] = (),
         sdf_logics: Optional[Tuple[SDFObjectBase, ...]] = (),
         alpha=0.99,
+        use_delta_correction: bool = False,
+        fbar_fraction: float = 0.0,
     ):
+        if not 0.0 <= fbar_fraction <= 1.0:
+            raise ValueError("fbar_fraction must be between 0 and 1")
         self.constitutive_laws = constitutive_laws
         self.couplings = couplings
         self.forces = forces
         self.sdf_logics = sdf_logics
         self.grid_domains = grid_domains
         self.alpha = alpha
+        self.use_delta_correction = use_delta_correction
+        self.fbar_fraction = fbar_fraction
 
         p_set = sorted(list(set(c.p_idx for c in couplings)))
         g_set = sorted(list(set(c.g_idx for c in couplings)))
@@ -221,12 +339,12 @@ class USLSolver(BaseSolver):
         self.active_p_ids = tuple(p_set)
         self.active_g_ids = tuple(g_set)
 
-    def create_state(self, mp_state) -> Self:
+    def create_state(self, mp_state) -> USLSolverState:
         """Creates a default USLSolverState instance."""
         return USLSolverState()
 
     def __call__(
-        self: Self,
+        self,
         state: SimState,
     ) -> SimState:
         """
@@ -273,9 +391,10 @@ class USLSolver(BaseSolver):
             world, mechanics, sim_cache, dt, time
         )
 
-        # world, mechanics, sim_cache = self._delta_correction(
-        #     world, mechanics, sim_cache, dt, time
-        # )
+        if self.use_delta_correction:
+            world, mechanics, sim_cache = self._delta_correction(
+                world, mechanics, sim_cache, dt, time
+            )
         sim_cache, mp_union_masks = self._get_particle_sdfs(world, sim_cache, dt, time)
 
         for force in self.forces:
@@ -371,6 +490,7 @@ class USLSolver(BaseSolver):
                 wall_vels = sdf_logic.get_velocity_stack(sdf_state, node_pos, dt)
                 friction = sdf_logic.get_surface_friction_stack(sdf_state, node_pos)
 
+                # dists = dists - domain.cell_size
                 sim_cache.node_geoms[(g_idx, s_idx)] = NodeGeometry(
                     dists=dists, normals=normals, wall_vels=wall_vels, friction=friction
                 )
@@ -650,15 +770,30 @@ class USLSolver(BaseSolver):
                 .add(weighted_L)
             )
 
-            # FLIP/PIC update
-            p_velocity_next = (1.0 - self.alpha) * p_vel_nt + self.alpha * (
-                mp_state.velocity_stack + p_delta_vel
-            )
+            # Full FLIP
+            v_flip = mp_state.velocity_stack + p_delta_vel
+
+            # FLIP/PIC blending
+            p_velocity_next = self.alpha * v_flip + (1.0 - self.alpha) * p_vel_nt
+
             p_position_next = mp_state.position_stack + p_vel_nt * dt
             # Update deformation Gradient and volume
             I = jnp.eye(3)
             if grid_cache.dim == 2:
                 p_L = p_L.at[:, 2, 2].set(0.0)
+
+            if self.fbar_fraction > 0.0:
+                p_L = apply_fbar_correction_Bp(
+                    p_L,
+                    intr_cache,
+                    mp_state.mass_stack.at[intr_cache.point_ids].get(),
+                    grid_cache.mass_stack.shape[0],
+                    mp_state.num_points,
+                    dt,
+                    dim=grid_cache.dim,
+                    fbar_fraction=self.fbar_fraction,
+                    exponential_F=False,
+                )
 
             # compression positive
             F_inc = I - p_L * dt

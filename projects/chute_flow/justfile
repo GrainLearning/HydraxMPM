@@ -1,0 +1,55 @@
+project_dir := source_directory()
+uv_root := project_dir / "../.."
+output_dir := project_dir / "output"
+
+default: help
+
+help:
+    just --justfile "{{project_dir}}/justfile" --list
+
+run study run_name model="drucker_prager" *args:
+    uv run --project "{{uv_root}}" --extra full-cpu \
+        python "{{project_dir}}/ChuteRun.py" \
+        --model "{{model}}" \
+        --study "{{study}}" --run-name "{{run_name}}" {{args}}
+
+
+sweep-mesh-convergence *args:
+    uv run --project "{{uv_root}}" --extra full-cuda \
+        python "{{project_dir}}/ChuteSweepMeshConvergence.py" {{args}}
+
+sweep-models *args:
+    uv run --project "{{uv_root}}" --extra full-cpu \
+        python "{{project_dir}}/ChuteSweepModels.py" {{args}}
+
+
+post-time-average study *args:
+    uv run --project "{{uv_root}}" --extra full-cpu \
+        python "{{project_dir}}/AnalysisPostTimeAverage.py" --study "{{study}}" {{args}}
+
+analysis-plot-depth study label_option="" label="" hide_legend="":
+    uv run --project "{{uv_root}}" --extra full-cpu \
+        python "{{project_dir}}/AnalysisPlotDepth.py" --study "{{study}}" {{if label_option == "" {""} else {"--label " + quote(label)}}} {{hide_legend}}
+
+analysis-plot-stream study label_option="" label="" hide_legend="":
+    uv run --project "{{uv_root}}" --extra full-cpu \
+        python "{{project_dir}}/AnalysisPlotStream.py" --study "{{study}}" {{if label_option == "" {""} else {"--label " + quote(label)}}} {{hide_legend}}
+
+analysis-plots-24deg:
+    just --justfile "{{project_dir}}/justfile" post-time-average models_24deg
+    just --justfile "{{project_dir}}/justfile" analysis-plot-stream models_24deg --label '(a) $\theta_{\mathrm{chute}}=24^\circ$'
+    just --justfile "{{project_dir}}/justfile" analysis-plot-depth models_24deg --label '(a) $\theta_{\mathrm{chute}}=24^\circ$:(b) $\theta_{\mathrm{chute}}=24^\circ$:(c) $\theta_{\mathrm{chute}}=24^\circ$:(d) $\theta_{\mathrm{chute}}=24^\circ$'
+
+analysis-plots-18deg:
+    just --justfile "{{project_dir}}/justfile" post-time-average models_18deg
+    just --justfile "{{project_dir}}/justfile" analysis-plot-stream models_18deg --label '(b) $\theta_{\mathrm{chute}}=18^\circ$' --hide-legend
+    just --justfile "{{project_dir}}/justfile" analysis-plot-depth models_18deg --label '(e) $\theta_{\mathrm{chute}}=18^\circ$:(f) $\theta_{\mathrm{chute}}=18^\circ$:(g) $\theta_{\mathrm{chute}}=18^\circ$:(h) $\theta_{\mathrm{chute}}=18^\circ$' --hide-legend
+
+analysis-plot-setup study *args:
+    uv run --project "{{uv_root}}" --extra full-cpu \
+        python "{{project_dir}}/ChuteAnalysisSetupFigure.py" --study "{{study}}" {{args}}
+
+
+paraview study run_name:
+    just --justfile "{{uv_root}}/justfile" paraview \
+        "{{output_dir}}/{{study}}/{{run_name}}"

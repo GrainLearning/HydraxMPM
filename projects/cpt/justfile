@@ -1,0 +1,79 @@
+project_dir := source_directory()
+uv_root := project_dir / "../.."
+output_dir := project_dir / "output"
+
+default: help
+
+help:
+    just --justfile "{{project_dir}}/justfile" --list
+
+run study run_name *args:
+    uv run --project "{{uv_root}}" --extra full-cuda python "{{project_dir}}/CPTRun.py" --study "{{study}}" --run-name "{{run_name}}" {{args}}
+
+run-cpu study run_name *args:
+    uv run --project "{{uv_root}}" --extra full-cpu python "{{project_dir}}/CPTRun.py" --study "{{study}}" --run-name "{{run_name}}" {{args}}
+
+smoke-test run_name:
+    uv run --project "{{uv_root}}" --extra full-cuda python "{{project_dir}}/CPTRun.py" --study pilot --run-name "{{run_name}}" --chamber-width 0.048 --soil-height 0.032 --domain-height 0.080 --cone-radius 0.008 --shaft-length 0.012 --initial-tip-gap 0.0005 --penetration-depth 0.0045 --penetration-speed 0.5 --settle-time 0.0005 --output-time 0.001 --write-vtk
+
+run-sensitivity *args:
+    uv run --project "{{uv_root}}" --extra full-cuda python "{{project_dir}}/CPTSensitivity.py" {{args}}
+
+sensitivity-vtk *args:
+    uv run --project "{{uv_root}}" --extra full-cuda python "{{project_dir}}/CPTSensitivityVTK.py" {{args}}
+
+
+inverse-dp *args:
+    uv run --project "{{uv_root}}" --extra full-cuda python "{{project_dir}}/CPTInverseDP.py" {{args}}
+
+inverse-dp-cpu *args:
+    uv run --project "{{uv_root}}" --extra full-cpu python "{{project_dir}}/CPTInverseDP.py" {{args}}
+
+inverse *args:
+    uv run --project "{{uv_root}}" --extra full-cuda python "{{project_dir}}/CPTInverse.py" {{args}}
+
+benchmark-ad *args:
+    uv run --project "{{uv_root}}" --extra full-cuda python "{{project_dir}}/CPTBenchmarkAD.py" {{args}}
+
+sweep-resolution *args:
+    uv run --project "{{uv_root}}" --extra full-cuda python "{{project_dir}}/CPTSweepResolution.py" {{args}}
+
+sweep-resolution-cpu *args:
+    uv run --project "{{uv_root}}" --extra full-cpu python "{{project_dir}}/CPTSweepResolution.py" {{args}}
+
+sweep-models *args:
+    uv run --project "{{uv_root}}" --extra full-cuda python "{{project_dir}}/CPTSweepModels.py" {{args}}
+
+sweep-models-cpu *args:
+    uv run --project "{{uv_root}}" --extra full-cpu python "{{project_dir}}/CPTSweepModels.py" {{args}}
+
+sweep-speeds *args:
+    uv run --project "{{uv_root}}" --extra full-cuda python "{{project_dir}}/CPTSweepSpeeds.py" {{args}}
+
+sweep-speeds-cpu *args:
+    uv run --project "{{uv_root}}" --extra full-cpu python "{{project_dir}}/CPTSweepSpeeds.py" {{args}}
+
+sweep-alphas *args:
+    uv run --project "{{uv_root}}" --extra full-cuda python "{{project_dir}}/CPTSweepAlphas.py" {{args}}
+
+sweep-alphas-cpu *args:
+    uv run --project "{{uv_root}}" --extra full-cpu python "{{project_dir}}/CPTSweepAlphas.py" {{args}}
+
+sweep-symmetry *args:
+    uv run --project "{{uv_root}}" --extra full-cuda python "{{project_dir}}/CPTSweepSymmetry.py" {{args}}
+
+sweep-symmetry-cpu *args:
+    uv run --project "{{uv_root}}" --extra full-cpu python "{{project_dir}}/CPTSweepSymmetry.py" {{args}}
+
+kill:
+    pkill -f '[C]PTRun.py'
+
+analysis-sanity study:
+    uv run --project "{{uv_root}}" --extra full-cpu python "{{project_dir}}/CPTAnalysisSanityCheck.py" --study "{{study}}"
+
+analysis-resistance study:
+    uv run --project "{{uv_root}}" --extra full-cpu python "{{project_dir}}/CPTAnalysisResistance.py" --study "{{study}}"
+
+paraview study run_name:
+    just --justfile "{{uv_root}}/justfile" paraview \
+        "{{output_dir}}/{{study}}/{{run_name}}/vtk"

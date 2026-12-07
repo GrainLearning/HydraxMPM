@@ -1,0 +1,26 @@
+
+project_dir := source_directory()
+uv_root := project_dir / "../.."
+
+default:
+    @just --list
+
+run study run_name *args:
+    JAX_PLATFORMS=cpu uv run \
+        --project "{{uv_root}}" \
+        --extra cpu \
+        python "{{project_dir}}/MccRun.py" --study "{{study}}" --run-name "{{run_name}}" {{args}}
+
+sweep-drainage *args:
+    JAX_PLATFORMS=cpu uv run --project "{{uv_root}}" --extra cpu \
+        python "{{project_dir}}/MccSweepDrainage.py" {{args}}
+
+reference study run_name:
+    uv run --project "{{uv_root}}" --extra cpu \
+        python "{{project_dir}}/MccReferenceRun.py" "{{study}}" "{{run_name}}"
+
+analysis-plots study:
+    uv run \
+        --project "{{uv_root}}" \
+        --extra full-cpu \
+        python "{{project_dir}}/MccAnalysisPlots.py" --study "{{study}}"

@@ -24,7 +24,7 @@ Explanation:
 
 # Check Quadratic shape functions
 
-from typing import Callable, Self
+from typing import Callable
 
 import equinox as eqx
 import jax
@@ -79,12 +79,12 @@ class InteractionCache(eqx.Module):
     stencil_ids: UInt[Array, "n_interactions"]
 
     @property
-    def dim(self: Self) -> int:
+    def dim(self) -> int:
         """Get dimension"""
         return self.shape_grads.shape[1]
 
     @property
-    def num_interactions(self: Self) -> int:
+    def num_interactions(self) -> int:
         """Get number of interactions"""
         return self.node_hashes.shape[0]
 
@@ -104,7 +104,7 @@ class ShapeFunctionMapping(eqx.Module):
     _stencil_offsets: Int[Array, "window dim"]
 
     @property
-    def window_size(self: Self) -> int:
+    def window_size(self) -> int:
         """Get stencil window size"""
         return self._stencil_offsets.shape[0]
 

@@ -94,8 +94,8 @@ class MuI_IC(ConstitutiveLaw):
     mu_s: float | Float[Array, ""]
     mu_d: float | Float[Array, ""]
     I_0: float | Float[Array, ""]
-    rho_p: float | Float[Array, ""]
-    d_p: float | Float[Array, ""]
+    grain_density: float | Float[Array, ""]
+    grain_diameter: float | Float[Array, ""]
     p_min_calc: float | Float[Array, ""]
     cell_size: float | Float[Array, ""]
     viscosity_cfl: float | Float[Array, ""]
@@ -109,9 +109,9 @@ class MuI_IC(ConstitutiveLaw):
         mu_s: float | Float[Array, ""],
         mu_d: float | Float[Array, ""],
         I_0: float | Float[Array, ""],
-        d_p: float | Float[Array, ""],
+        grain_diameter: float | Float[Array, ""],
         cell_size: float | Float[Array, ""],
-        rho_p: float | Float[Array, ""] = 2650.0,
+        grain_density: float | Float[Array, ""] = 2650.0,
         alpha: float | Float[Array, ""] = 74.0,
         regularization_rate: float | Float[Array, ""] = 28.0,
         static_regularization: StaticRegularizationType = "exp",
@@ -122,8 +122,8 @@ class MuI_IC(ConstitutiveLaw):
         self.mu_s = mu_s
         self.mu_d = mu_d
         self.I_0 = I_0
-        self.d_p = d_p
-        self.rho_p = rho_p
+        self.grain_diameter = grain_diameter
+        self.grain_density = grain_density
         if alpha <= 0.0:
             raise ValueError("alpha must be positive")
         if regularization_rate <= 0.0:
@@ -165,9 +165,9 @@ class MuI_IC(ConstitutiveLaw):
             self.regularization_rate,
         )
         eta_static = self.mu_s * pressure_safe * ratio
-        pressure_scale = self.I_0 * jnp.sqrt(pressure_safe / self.rho_p)
-        eta_dynamic = (self.d_p * pressure_safe * (self.mu_d - self.mu_s)) / (
-            pressure_scale + self.d_p * shear_rate + 1.0e-30
+        pressure_scale = self.I_0 * jnp.sqrt(pressure_safe / self.grain_density)
+        eta_dynamic = (self.grain_diameter * pressure_safe * (self.mu_d - self.mu_s)) / (
+            pressure_scale + self.grain_diameter * shear_rate + 1.0e-30
         )
         return eta_static, eta_dynamic
 
@@ -216,9 +216,9 @@ class MuI_IC_regularized(MuI_IC):
         mu_s: float | Float[Array, ""],
         mu_d: float | Float[Array, ""],
         I_0: float | Float[Array, ""],
-        d_p: float | Float[Array, ""],
+        grain_diameter: float | Float[Array, ""],
         cell_size: float | Float[Array, ""],
-        rho_p: float | Float[Array, ""] = 2650.0,
+        grain_density: float | Float[Array, ""] = 2650.0,
         regularization_rate: float | Float[Array, ""] = 28.0,
         p_min_calc: float | Float[Array, ""] = 0.0,
         viscosity_cfl: float | Float[Array, ""] = 0.125,
@@ -228,9 +228,9 @@ class MuI_IC_regularized(MuI_IC):
             mu_s=mu_s,
             mu_d=mu_d,
             I_0=I_0,
-            d_p=d_p,
+            grain_diameter=grain_diameter,
             cell_size=cell_size,
-            rho_p=rho_p,
+            grain_density=grain_density,
             regularization_rate=regularization_rate,
             static_regularization="exp",
             p_min_calc=p_min_calc,
